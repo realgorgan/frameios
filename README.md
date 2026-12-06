@@ -1,12 +1,12 @@
 # Frame iOS
 
-Native SwiftUI household streaming client built with xtool. This is an uncompiled development build, not a finished release. See FEATURE-STATUS.md for the honest implementation and release checklist.
+Native SwiftUI household streaming client built with xtool. This is a compiled development test build, not a finished release. See FEATURE-STATUS.md for the honest implementation and release checklist.
 
 ## Build
 
 Upload this directory's contents to the root of realgorgan/frameios, including .github/workflows/ios.yml. Push to main or manually run the Build Frame iOS workflow. It runs core tests, compiles an unsigned iPhone IPA with xtool, builds a simulator app, and checks simulator launch. Download Frame-unsigned-iphone from the successful Actions run. Sign the IPA using your sideloading tool before installation.
 
-The macOS runner already provides the iOS SDK. No Apple password or certificate is needed to compile the unsigned package. The workflow has not yet run: the GitHub connection currently rejects repository writes with HTTP 403.
+The macOS runner already provides the iOS SDK. No Apple password or certificate is needed to compile the unsigned package. GitHub Actions run #2 passed all 16 core tests, both device/simulator builds, and the iPhone simulator launch check. See BUILD-STATUS.md for the tested revision and download.
 
 ## App
 
@@ -18,4 +18,4 @@ Default addresses are https://frame.jordanlindsay.com.au and https://relay.frame
 
 ## Release gate
 
-All agreed features remain in first-release scope. This test-build source has not passed the compiler, simulator, actual Cloudflare login, device streaming, background-download, offline, sync-conflict, or accessibility checks. Do not treat source preparation as successful validation. FEATURE-STATUS.md identifies remaining functional work as well as verification.
+All agreed features remain in first-release scope. This development build still requires actual Cloudflare login, device streaming, background-download, offline, sync-conflict, and accessibility verification. Do not treat source preparation as successful validation. FEATURE-STATUS.md identifies remaining functional work as well as verification.

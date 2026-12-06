@@ -1,8 +1,8 @@
 # Frame iOS development build status
 
-This project remains an uncompiled development build. No IPA has been generated. No source has been uploaded to GitHub: the connected integration rejected writes to `realgorgan/frameios` with HTTP 403, including a retry after the user requested continuation. A local Git push also failed because the execution environment could not resolve github.com.
+The project is uploaded to realgorgan/frameios. GitHub Actions run #2 passed all 16 core tests, compiled unsigned iPhone and simulator builds with xtool, and successfully launched the app on the iPhone simulator. The downloadable IPA is a development test build. Device and end-to-end testing are still required; see BUILD-STATUS.md.
 
-## Implemented in source, awaiting compiler and device verification
+## Included in the development build; device verification pending
 
 - Native dark SwiftUI interface with Home, Browse, Search, Downloads and My Frame.
 - Cinematic featured artwork and horizontal title rows, movie/TV/anime catalogue requests, genre browsing and incremental scrolling.
@@ -18,7 +18,7 @@ This project remains an uncompiled development build. No IPA has been generated.
 
 ## Still required before the agreed complete first release
 
-- A successful real compiler run, core test run, simulator launch and real-device test pass.
+- A real-device test pass; compiler, core tests and simulator launch have now passed.
 - Verification of the configured Cloudflare identity provider in the embedded authentication sheet.
 - User-selectable audio/subtitle download bundles, accurate disk-use reporting and more complete offline title browsing.
 - Recommendation ranking that actually uses the saved feedback; current rows use catalogue popular/top-rated and related-title candidates.
@@ -26,4 +26,4 @@ This project remains an uncompiled development build. No IPA has been generated.
 - Confirmation of sync conflict behavior across real web and iOS sessions, offline profile isolation, and background transfers across app termination.
 - Full iPhone/iPad layout and accessibility verification, remote-output caption behavior, codec coverage and expired-ticket recovery testing.
 
-These are release gates, not changes to the agreed launch scope. The first test IPA, once compiled, will be a development test build rather than a claim that every release feature has passed.
+These are release gates, not changes to the agreed launch scope. The compiled test IPA is a development test build rather than a claim that every release feature has passed.
