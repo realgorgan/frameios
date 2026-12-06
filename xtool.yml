@@ -1,0 +1,4 @@
+version: 1
+bundleID: au.com.jordanlindsay.frame
+product: Frame
+infoPath: Info.plist

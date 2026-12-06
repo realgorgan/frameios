@@ -1,0 +1,75 @@
+name: Build Frame iOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frame-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show toolchain
+        run: |
+          set -euo pipefail
+          swift --version
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+      - name: Install xtool
+        run: brew install xtool-org/tap/xtool
+      - name: Test core protocols and captions
+        run: swift test
+      - name: Compile iPhone app with xtool
+        run: |
+          set -euo pipefail
+          mkdir -p build-logs
+          xtool dev build --configuration release --ipa 2>&1 | tee build-logs/iphone.log
+          test -f xtool/Frame.ipa
+          mkdir -p artifacts
+          cp xtool/Frame.ipa artifacts/Frame-unsigned.ipa
+      - name: Compile simulator app with xtool
+        run: |
+          set -euo pipefail
+          ARCH=$(uname -m)
+          xtool dev build --triple "$ARCH-apple-ios-simulator" 2>&1 | tee build-logs/simulator.log
+          test -d xtool/Frame.app
+      - name: Launch on iOS simulator
+        run: bash scripts/simulator-smoke.sh
+      - name: Archive simulator app
+        run: ditto -c -k --sequesterRsrc --keepParent xtool/Frame.app artifacts/Frame-simulator.zip
+      - name: Upload unsigned IPA
+        if: ${{ !cancelled() && hashFiles('artifacts/Frame-unsigned.ipa') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Frame-unsigned-iphone
+          path: artifacts/Frame-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload simulator build
+        if: ${{ !cancelled() && hashFiles('artifacts/Frame-simulator.zip') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Frame-simulator
+          path: artifacts/Frame-simulator.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Frame-build-diagnostics
+          path: build-logs/
+          if-no-files-found: ignore
+          retention-days: 7
