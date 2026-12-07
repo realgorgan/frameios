@@ -15,7 +15,7 @@ final class AppState: ObservableObject {
     @Published var busy = false
     @Published var error: String?
     @Published var player: PlayerRequest?
-    let downloads = Downloads()
+    let downloads = Downloads.shared
     let household = Household()
     private let monitor = NWPathMonitor()
     private var reachable: Bool?
@@ -74,7 +74,6 @@ final class AppState: ObservableObject {
     }
     var owner: String? { api.account.map { api.configuration.key + ":" + $0.id } }
     init() {
-        AppDelegate.downloads = downloads
         do { try api.restore() } catch { self.error = error.localizedDescription }
     }
     func connect(allowChallenge: Bool = true) async {
@@ -95,12 +94,12 @@ final class AppState: ObservableObject {
         } catch { if current == generation { self.error = error.localizedDescription } }
     }
     private func openOnline(allowChallenge: Bool, expected: Int) async {
+        guard generation == expected else { return }
+        await household.attach(api, online: true)
+        guard generation == expected else { return }
+        phase = .online
         do {
             try await api.checkRelayAccess()
-            guard generation == expected else { return }
-            await household.attach(api, online: true)
-            guard generation == expected else { return }
-            phase = .online
         }
         catch FrameError.accessRequired {
             guard generation == expected else { return }
@@ -145,6 +144,7 @@ final class AppState: ObservableObject {
     func signOut() async {
         busy = true
         household.lock()
+        generation += 1
         if let owner { await downloads.stop(owner: owner) }
         if api.isDemo {
             UserDefaults.standard.set(false, forKey: "frame.demo")
@@ -164,11 +164,9 @@ final class AppState: ObservableObject {
 }
 
 @MainActor final class AppDelegate: NSObject, UIApplicationDelegate {
-    static weak var downloads: Downloads?
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void) {
-        if let downloads = Self.downloads { downloads.backgroundCompletions[identifier] = completionHandler }
-        else { completionHandler() }
+        Downloads.shared.finishBackgroundEvents(for:identifier, completion:completionHandler)
     }
 }
 
@@ -182,7 +180,6 @@ final class AppState: ObservableObject {
                 .environmentObject(model.household)
                 .preferredColorScheme(.dark)
                 .tint(Color(red: 0.49, green: 0.90, blue: 0.78))
-                .onAppear { AppDelegate.downloads = model.downloads }
         }
     }
 }
@@ -295,6 +292,7 @@ final class AppState: ObservableObject {
 @MainActor struct Poster: View {
     let movie: Movie
     let api: FrameAPI
+    @EnvironmentObject private var model: AppState
     var fills = false
     @State private var image: UIImage?
     var body: some View {
@@ -306,7 +304,11 @@ final class AppState: ObservableObject {
         .accessibilityLabel(movie.title)
         .task(id: movie.poster_path) {
             image = nil
-            guard let path = movie.poster_path else { return }
+            if let cached = model.visibleDownloads.first(where: { $0.movie.key == movie.key && $0.artworkFilename != nil })?.artworkFilename,
+               let local = UIImage(contentsOfFile:Downloads.directory.appendingPathComponent(cached).path) {
+                image = local; return
+            }
+            guard model.phase != .offline, let path = movie.poster_path else { return }
             if let bytes = try? await api.image(path) { image = UIImage(data: bytes) }
         }
     }
@@ -329,11 +331,11 @@ final class AppState: ObservableObject {
                                 Image(uiImage:image).resizable().scaledToFit().frame(width:64,height:96).clipShape(RoundedRectangle(cornerRadius:6))
                             }
                             VStack(alignment:.leading,spacing:6) {
-                                Text(item.movie.episodeTitle.map { item.movie.displayTitle + " ? " + $0 } ?? item.movie.displayTitle).font(.headline)
+                                Text(item.movie.episodeTitle.map { item.movie.displayTitle + " · " + $0 } ?? item.movie.displayTitle).font(.headline)
                                 Text(item.movie.overview ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(3)
                             }
                         }
-                        Text("\(item.movie.year) ? \(item.quality)").font(.caption).foregroundStyle(.secondary)
+                        Text("\(item.movie.year) · \(item.quality)").font(.caption).foregroundStyle(.secondary)
                         switch item.status {
                         case .ready:
                             if item.licenceExpired {

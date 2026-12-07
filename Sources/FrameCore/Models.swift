@@ -21,7 +21,7 @@ public struct Movie: Codable, Identifiable, Hashable {
     public var key: String { "\(mediaType):\(id)" }
     public var playbackKey: String { "\(key):\(season):\(episode)" }
     public var source: String { mediaType == "movie" ? key : mediaType == "anime" ? "\(key):\(episode)" : playbackKey }
-    public var displayTitle: String { mediaType == "movie" ? title : "\(title) ? S\(season) E\(episode)" }
+    public var displayTitle: String { mediaType == "movie" ? title : "\(title) · S\(season) E\(episode)" }
     public var heroArtwork: Movie {var m=self;if let backdrop_path {m.poster_path=backdrop_path};return m}
     public init(id: Int, title: String, type: String = "movie", overview: String? = nil, poster: String? = nil) {
         self.id = id; self.title = title; mediaType = type; self.overview = overview; poster_path = poster

@@ -30,7 +30,7 @@ import FrameCore
     var body: some View {
         NavigationStack {
             VStack(spacing:32) {
-                Text("FRAME").font(.system(size:30,weight:.black,design:.rounded)).foregroundStyle(.red).tracking(6)
+                Text("FRAME").font(.system(size:30,weight:.black,design:.rounded)).foregroundStyle(.mint).tracking(6)
                 Text("Who's watching?").font(.largeTitle.bold())
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:120))],spacing:24) {
                     ForEach(household.profiles) { profile in
@@ -40,7 +40,7 @@ import FrameCore
                         } label: {
                             VStack(spacing:12) {
                                 Image(systemName:profile.kids ? "face.smiling.fill" : "person.crop.square.fill")
-                                    .font(.system(size:68)).foregroundStyle(profile.kids ? .green : .red)
+                                    .font(.system(size:68)).foregroundStyle(profile.kids ? .green : .mint)
                                 Text(profile.name).font(.headline).foregroundStyle(.primary)
                                 if profile.pinHash != nil { Image(systemName:"lock.fill").font(.caption) }
                             }.frame(minHeight:120)
@@ -121,7 +121,7 @@ import FrameCore
                             LinearGradient(colors:[.clear,.black.opacity(0.7),.black],startPoint:.top,endPoint:.bottom)
                             VStack(spacing:14) {
                                 NavigationLink { MediaDetail(movie:featured) } label: { Text(featured.title).font(.system(.largeTitle, design:.serif).weight(.semibold)) }.buttonStyle(.plain).multilineTextAlignment(.center)
-                                Text([featured.year,featured.genres.prefix(2).joined(separator:" ? ")].filter{!$0.isEmpty}.joined(separator:" ? ")).font(.caption).foregroundStyle(.secondary)
+                                Text([featured.year,featured.genres.prefix(2).joined(separator:" · ")].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
                                 HStack {
                                     Button {model.play(household.resumeItem(featured))} label:{Label("Play",systemImage:"play.fill").frame(minWidth:100)}.buttonStyle(.borderedProminent)
                                     Button {household.toggleList(featured)} label:{Label("My List",systemImage:household.active?.list.contains(where: { $0.key == featured.key }) == true ? "checkmark" : "plus").frame(minWidth:100)}.buttonStyle(.bordered)
@@ -222,6 +222,7 @@ import FrameCore
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:140),spacing:14)],alignment:.center,spacing:20) {
                         ForEach(titles,id:\.key) {movie in
                             NavigationLink {MediaDetail(movie:movie)} label:{VStack(alignment:.leading){Poster(movie:movie,api:model.api).aspectRatio(2.0/3.0,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:10));Text(movie.title).font(.caption.bold()).lineLimit(2).foregroundStyle(.primary)}}.buttonStyle(.plain)
+                                .simultaneousGesture(TapGesture().onEnded { remember() })
                                 .onAppear {if movie.key == titles.last?.key {Task {await load(reset:false)}}}
                         }
                     }.padding()
@@ -263,6 +264,7 @@ import FrameCore
     @State private var season=1
     @State private var ticket:PlaybackTicket?
     @State private var downloadTarget:Movie?
+    @State private var choosingQuality = false
     @State private var related:[Movie]=[]
     @State private var error:String?
     private var item:Movie {detail ?? movie}
@@ -271,7 +273,7 @@ import FrameCore
             VStack(alignment:.leading,spacing:20) {
                 Poster(movie:item,api:model.api).frame(height:350).clipShape(RoundedRectangle(cornerRadius:16))
                 Text(item.title).font(.largeTitle.bold())
-                Text([item.year,item.genres.joined(separator:" ? "),item.runtime.map{"\($0) min"} ?? ""].filter{!$0.isEmpty}.joined(separator:" ? ")).font(.caption).foregroundStyle(.secondary)
+                Text([item.year,item.genres.joined(separator:" · "),item.runtime.map{"\($0) min"} ?? ""].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Button {model.play(household.resumeItem(item))} label:{Label(household.progress(household.resumeItem(item)) > 0 ? "Resume" : "Play",systemImage:"play.fill")}.buttonStyle(.borderedProminent)
                     Button {household.toggleList(item)} label:{Label(household.active?.list.contains(where:{$0.key == item.key}) == true ? "In My List" : "My List",systemImage:household.active?.list.contains(where:{$0.key == item.key}) == true ? "checkmark" : "plus")}.buttonStyle(.bordered)
@@ -308,21 +310,31 @@ import FrameCore
                 do {
                     season = household.resumeItem(movie).season
                     let result=try await model.api.detail(movie);detail=result.0;seasons=result.1.filter{($0.object?["season_number"]?.int ?? 0)>0};trailers=result.2
-                    if item.mediaType == "tv" {episodes=try await model.api.episodes(series:item,season:season)}
+                    
                     related = result.3.filter { !(household.active?.dislikes.contains($0.key) ?? false) && household.active?.kids != true }
                 } catch {self.error=error.localizedDescription}
             }
-            .onChange(of:season){_,value in Task{do{episodes=try await model.api.episodes(series:item,season:value)}catch{self.error=error.localizedDescription}}}
-            .confirmationDialog("Download quality",isPresented:Binding(get:{downloadTarget != nil && ticket != nil},set:{if !$0 {downloadTarget=nil;ticket=nil}}),titleVisibility:.visible) {
-                Button("Auto"){if let target=downloadTarget{model.downloads.begin(movie:target,api:model.api,variantID:nil)};downloadTarget=nil;ticket=nil}
-                ForEach(ticket?.sortedVariants ?? []) {variant in Button(variant.label){if let target=downloadTarget{model.downloads.begin(movie:target,api:model.api,variantID:variant.id)};downloadTarget=nil;ticket=nil}}
+            .task(id:season) {
+                guard movie.mediaType == "tv" else { return }
+                episodes = []
+                do {
+                    let list = try await model.api.episodes(series:movie,season:season)
+                    try Task.checkCancellation()
+                    episodes = list
+                } catch is CancellationError {} catch { self.error = error.localizedDescription }
+            }
+            .confirmationDialog("Download quality", isPresented:$choosingQuality, titleVisibility:.visible, presenting:downloadTarget) { target in
+                Button("Auto") { model.downloads.begin(movie:target,api:model.api,variantID:nil) }
+                ForEach(ticket?.sortedVariants ?? []) { variant in
+                    Button(variant.label) { model.downloads.begin(movie:target,api:model.api,variantID:variant.id) }
+                }
             }
     }
     private var episodeMovies:[Movie] {
         if item.mediaType == "anime" {return (1...max(1,min(item.episodeCount ?? 1,2000))).map {number in var m=item;m.episode=number;return m}}
         return episodes.compactMap {value in guard let d=value.object,let number=d["episode_number"]?.int else{return nil};var m=item;m.season=season;m.episode=number;m.episodeCount=episodes.count;m.episodeTitle=d["name"]?.string;m.overview=d["overview"]?.string;return m}
     }
-    private func chooseDownload(_ movie:Movie) {Task{do{let offer = try await model.api.ticket(for:movie);guard offer.download?.permitsClearOffline == true else { throw FrameError.server("The provider has not authorised an offline copy of this title.") };if offer.variants.isEmpty { model.downloads.begin(movie:movie,api:model.api,variantID:nil) } else { ticket=offer;downloadTarget=movie }}catch{model.error=error.localizedDescription}}}
+    private func chooseDownload(_ movie:Movie) {Task{do{let offer = try await model.api.ticket(for:movie);guard offer.download?.permitsClearOffline == true else { throw FrameError.server("The provider has not authorised an offline copy of this title.") };if offer.variants.isEmpty { model.downloads.begin(movie:movie,api:model.api,variantID:nil) } else { ticket=offer;downloadTarget=movie;choosingQuality=true }}catch{model.error=error.localizedDescription}}}
 }
 
 @MainActor struct MyFrame:View {
@@ -355,7 +367,7 @@ import FrameCore
                 Section("Sync and connection") {
                     if model.api.isDemo { Text("Demo history is saved on this iPhone.") }
                     if !model.api.isDemo { NavigationLink("Server addresses") { ConfigurationScreen() } }
-                    if model.api.isDemo { Link("Blender open films ? CC BY 3.0", destination:URL(string:"https://creativecommons.org/licenses/by/3.0/")!) }
+                    if model.api.isDemo { Link("Blender open films · CC BY 3.0", destination:URL(string:"https://creativecommons.org/licenses/by/3.0/")!) }
                     if household.syncing {ProgressView("Syncing.")}
                     Text("\(household.pending) changes waiting to sync").font(.footnote)
                     Button("Sync now"){Task{await household.sync()}}.disabled(model.phase != .online || household.syncing)

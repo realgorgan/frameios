@@ -44,7 +44,20 @@ struct SavedMovie: Codable, Identifiable {
 final class Downloads: NSObject, ObservableObject {
     @Published private(set) var items: [SavedMovie] = []
     @Published var storageError: String?
-    var backgroundCompletions: [String: () -> Void] = [:]
+    static let shared = Downloads()
+    private var backgroundCompletions: [String: () -> Void] = [:]
+    private var finishedSessions = Set<String>()
+    private var verifying: [String: Int] = [:]
+    func finishBackgroundEvents(for session: String, completion: @escaping () -> Void) {
+        backgroundCompletions[session] = completion
+        deliverCompletion(for: session)
+    }
+    private func deliverCompletion(for session: String) {
+        guard finishedSessions.contains(session), verifying[session,default:0] == 0,
+              let completion = backgroundCompletions.removeValue(forKey:session) else { return }
+        finishedSessions.remove(session)
+        completion()
+    }
     private var preparing: [UUID: Task<Void, Never>] = [:]
     private var activeJobs = Set<UUID>()
     nonisolated static var directory: URL {
@@ -327,13 +340,19 @@ extension Downloads: AVAssetDownloadDelegate, URLSessionDownloadDelegate {
         } catch { Task { @MainActor in self.update(id) { $0.status = .failed; $0.error = error.localizedDescription } } }
     }
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        Task { @MainActor in
-            guard let id = self.identify(task) else { return }
-            self.activeJobs.remove(id)
+        MainActor.assumeIsolated {
+            guard let id = identify(task) else { return }
+            activeJobs.remove(id)
             if let error {
-                self.update(id) { $0.status = .failed; $0.error = "Download interrupted. Check your connection and free storage, then retry. \(error.localizedDescription)" }
-            } else {
-                await self.verifyLocalAsset(id)
+                update(id) { $0.status = .failed; $0.error = "Download interrupted. Check your connection and free storage, then retry. \(error.localizedDescription)" }
+                return
+            }
+            let identifier = session.configuration.identifier ?? ""
+            verifying[identifier, default:0] += 1
+            Task {
+                await verifyLocalAsset(id)
+                verifying[identifier, default:0] -= 1
+                deliverCompletion(for:identifier)
             }
         }
     }
@@ -341,7 +360,10 @@ extension Downloads: AVAssetDownloadDelegate, URLSessionDownloadDelegate {
         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         guard let identifier = session.configuration.identifier else { return }
-        Task { @MainActor in self.backgroundCompletions.removeValue(forKey: identifier)?() }
+        MainActor.assumeIsolated {
+            finishedSessions.insert(identifier)
+            deliverCompletion(for:identifier)
+        }
     }
 }
 
