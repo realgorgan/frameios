@@ -114,20 +114,27 @@ import FrameCore
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment:.leading,spacing:30) {
+                LazyVStack(alignment:.leading,spacing:22) {
                     if let featured=television.first ?? allowed.first {
-                        ZStack(alignment:.bottom) {
-                            Poster(movie:featured.heroArtwork,api:model.api,fills:true).frame(height:440).clipped()
-                            LinearGradient(colors:[.clear,.black.opacity(0.7),.black],startPoint:.top,endPoint:.bottom)
-                            VStack(spacing:14) {
-                                NavigationLink { MediaDetail(movie:featured) } label: { Text(featured.title).font(.system(.largeTitle, design:.serif).weight(.semibold)) }.buttonStyle(.plain).multilineTextAlignment(.center)
-                                Text([featured.year,featured.genres.prefix(2).joined(separator:" · ")].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
-                                HStack {
-                                    Button {model.play(household.resumeItem(featured))} label:{Label("Play",systemImage:"play.fill").frame(minWidth:100)}.buttonStyle(.borderedProminent)
-                                    Button {household.toggleList(featured)} label:{Label("My List",systemImage:household.active?.list.contains(where: { $0.key == featured.key }) == true ? "checkmark" : "plus").frame(minWidth:100)}.buttonStyle(.bordered)
-                                }
-                            }.padding(24)
+                        VStack(alignment:.leading,spacing:12) {
+                            NavigationLink { MediaDetail(movie:featured) } label: {
+                                Text(featured.title).font(.system(.largeTitle, design:.rounded).weight(.bold))
+                                    .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                            }.buttonStyle(.plain).accessibilityIdentifier("featured-title")
+                            Text(([featured.year] + Array(featured.genres.prefix(2))).filter { !$0.isEmpty }.joined(separator:"  ·  ")).font(.subheadline).foregroundStyle(.secondary)
+                            ViewThatFits(in:.horizontal) {
+                                HStack(spacing:12) { featuredActions(featured) }
+                                VStack(alignment:.leading) { featuredActions(featured) }
+                            }
                         }
+                        .padding(18).frame(maxWidth:.infinity,alignment:.leading)
+                        .padding(.top,150)
+                        .background {
+                            Poster(movie:featured.heroArtwork,api:model.api,fills:true)
+                                .overlay(LinearGradient(stops:[.init(color:.clear,location:0),.init(color:.black.opacity(0.28),location:0.35),.init(color:.black.opacity(0.93),location:0.75),.init(color:.black,location:1)],startPoint:.top,endPoint:.bottom))
+                        }.clipShape(RoundedRectangle(cornerRadius:22))
+                        .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(.white.opacity(0.12)) }
+                        .padding(.horizontal,16)
                     }
                     ResumeRow(title:"Continue Watching", movies:continuing, editable:true)
                     ResumeRow(title:"Up Next", movies:nextEpisodes, editable:false)
@@ -151,6 +158,15 @@ import FrameCore
                 .task(id:"\(household.activeID ?? "")-\(model.phase)") {await load()}
                 .refreshable {await household.sync();await load()}
         }
+    }
+    @ViewBuilder private func featuredActions(_ movie:Movie) -> some View {
+        Button { model.play(household.resumeItem(movie)) } label: {
+            Label("Play",systemImage:"play.fill").font(.headline).padding(.horizontal,17).frame(minHeight:44)
+        }.buttonStyle(.plain).foregroundStyle(.black).background(.mint,in:Capsule())
+        let saved = household.active?.list.contains(where: { $0.key == movie.key }) == true
+        Button { household.toggleList(movie) } label: {
+            Label(saved ? "In My List" : "My List",systemImage:saved ? "checkmark" : "plus").padding(.horizontal,15).frame(minHeight:44)
+        }.buttonStyle(.plain).background(.white.opacity(0.15),in:Capsule())
     }
     @State private var genreTitles: [Movie] = []
     private var genreRows: [String] { Array(Set(genreTitles.flatMap(\.genres))).sorted() }
@@ -347,16 +363,50 @@ import FrameCore
     var body:some View {
         NavigationStack {
             List {
-                Section(household.active?.name ?? "My Frame") {
-                    Button("Switch profiles"){household.activeID=nil}
+                Section {
+                    HStack(spacing:14) {
+                        Image(systemName:"person.crop.circle.fill").font(.largeTitle).foregroundStyle(.mint)
+                        VStack(alignment:.leading) {
+                            Text(household.active?.name ?? "Profile").font(.title2.bold())
+                            if let name=model.api.account?.username, name.caseInsensitiveCompare(household.active?.name ?? "") != .orderedSame {
+                                Text(name).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.padding(.vertical,6)
+                    Button("Switch profiles") { household.activeID=nil }
                     if household.active?.kids != true {
-                        Button("Edit this profile"){edit=true}
-                        Button("Add profile"){add=true}.disabled(household.profiles.count>=6)
+                        Menu("Manage profiles") { Button("Edit this profile"){edit=true}; Button("Add profile"){add=true}.disabled(household.profiles.count>=6) }
                     }
-                    Text(model.api.account?.username ?? "").foregroundStyle(.secondary)
                 }
-                Section("My List") {ForEach(household.active?.list ?? [],id:\.key){movie in NavigationLink(movie.title){MediaDetail(movie:movie)}}}
-                Section("Recently Watched") {ForEach(Array((household.active?.history ?? []).prefix(20).enumerated()),id:\.offset){_,entry in if let movie=entry.object?["item"].flatMap(Movie.cloud){NavigationLink(movie.title){MediaDetail(movie:movie)}}}}
+                Section {
+                    NavigationLink { List {
+                        if recent.isEmpty { ContentUnavailableView("No viewing history",systemImage:"clock") }
+                        ForEach(recent,id:\.key) { movie in
+                            NavigationLink { MediaDetail(movie:movie) } label: {
+                                VStack(alignment:.leading) { Text(movie.title); if movie.mediaType != "movie" { Text("Season \(movie.season) · Episode \(movie.episode)").font(.caption).foregroundStyle(.secondary) } }
+                            }
+                        }
+                    }.navigationTitle("Viewing history") } label: { Label("Viewing history",systemImage:"clock") }
+                    NavigationLink { preferences.navigationTitle("Playback & downloads") } label: { Label("Playback & downloads",systemImage:"slider.horizontal.3") }
+                    NavigationLink { connection.navigationTitle("Connection") } label: { Label("Connection",systemImage:"network") }
+                }
+                Button("Sign out",role:.destructive){Task{await model.signOut()}}
+            }.navigationTitle("My Frame").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done"){dismiss()} } }
+                .sheet(isPresented:$edit){if let profile=household.active{ProfileEditor(profile:profile,isNew:false)}}
+                .sheet(isPresented:$add){ProfileEditor(profile:Profile.make(name:"New profile"),isNew:true)}
+        }
+    }
+    @Environment(\.dismiss) private var dismiss
+    private var recent:[Movie] {
+        var seen=Set<String>()
+        return (household.active?.history ?? []).compactMap { entry in
+            guard let d=entry.object, var m=d["item"].flatMap(Movie.cloud), seen.insert(m.key).inserted else {return nil}
+            m.season=d["season"]?.int ?? 1; m.episode=d["episode"]?.int ?? 1
+            return m
+        }
+    }
+    private var preferences:some View { Form {
                 Section("Playback") {
                     Toggle("Play next episode automatically",isOn:Binding(get:{household.active?.autoNext ?? true},set:{household.playbackPreference("autoNext",value:.bool($0))}))
                     Picker("Audio language",selection:Binding(get:{household.active?.raw["playback"]?.object?["audio"]?.string ?? "en"},set:{household.playbackPreference("audio",value:.string($0))})) {Text("English").tag("en");Text("Japanese").tag("ja");Text("Spanish").tag("es");Text("French").tag("fr");Text("German").tag("de")}
@@ -364,6 +414,8 @@ import FrameCore
                     LabeledContent("Subtitle size",value:"\(Int(captionSize)) pt");Slider(value:$captionSize,in:16...40,step:1)
                 }
                 Section("Downloads") {Toggle("Download over Wi-Fi only",isOn:$wifi);Text("Available offline movies and episodes can be managed in Downloads.").font(.footnote)}
+    } }
+    private var connection:some View { Form {
                 Section("Sync and connection") {
                     if model.api.isDemo { Text("Demo history is saved on this iPhone.") }
                     if !model.api.isDemo { NavigationLink("Server addresses") { ConfigurationScreen() } }
@@ -374,13 +426,8 @@ import FrameCore
                     if let error=household.error{Text(error).font(.caption).foregroundStyle(.orange)}
                     Button("Reconnect"){Task{await model.connect()}}
                     Button("Use offline mode"){model.offline()}
-                    Button("Sign out",role:.destructive){Task{await model.signOut()}}
                 }
-            }.navigationTitle("My Frame")
-                .sheet(isPresented:$edit){if let profile=household.active{ProfileEditor(profile:profile,isNew:false)}}
-                .sheet(isPresented:$add){ProfileEditor(profile:Profile.make(name:"New profile"),isNew:true)}
-        }
-    }
+    } }
 }
 
 @MainActor struct ProfileEditor:View {

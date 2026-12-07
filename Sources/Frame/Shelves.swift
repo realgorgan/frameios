@@ -54,21 +54,24 @@ struct ResumeRow: View {
                             VStack(alignment:.leading) {
                                 Button { model.play(movie) } label: {
                                     VStack(alignment: .leading) {
-                                        Poster(movie:movie, api:model.api, fills:true)
+                                        Poster(movie:movie.heroArtwork, api:model.api, fills:true)
                                             .frame(width:width, height:width * 0.68).clipped().cornerRadius(10)
                                             .overlay(alignment:.bottomLeading) { Image(systemName:"play.fill").padding(8).background(.black.opacity(0.82), in: Circle()).padding(6) }
                                         if editable { ProgressView(value:household.progress(movie)).accessibilityLabel("Viewing progress") }
                                         Text(movie.displayTitle).font(.subheadline.bold()).fixedSize(horizontal:false, vertical:true)
                                     }
                                 }.buttonStyle(.plain).accessibilityLabel((editable ? "Resume " : "Play ") + movie.displayTitle)
+
+                            }.frame(width:width,alignment:.leading)
+                            .overlay(alignment:.topTrailing) {
                                 if editable {
                                     Menu {
                                         Button("Remove from Continue Watching") { household.removeHistory(movie) }
                                         Button("Mark as watched") { household.markWatched(movie) }
-                                    } label: { Image(systemName:"ellipsis").frame(minWidth:44,minHeight:44) }
+                                    } label: { Image(systemName:"ellipsis").padding(6).background(.black.opacity(0.8),in:Circle()).frame(minWidth:44,minHeight:44) }
                                     .accessibilityLabel("Options for " + movie.displayTitle)
                                 }
-                            }.frame(width:width,alignment:.leading)
+                            }
                         }
                     }.padding(.horizontal,20)
                 }.scrollIndicators(.hidden)

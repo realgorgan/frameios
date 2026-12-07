@@ -67,6 +67,23 @@ final class OfflineJourney: XCTestCase {
         expectation(for: playingSecond, evaluatedWith: nil)
         waitForExpectations(timeout: 12)
     }
+    @MainActor func testWideTitleAndProfileNavigation() {
+        continueAfterFailure = false
+        let app=XCUIApplication()
+        app.launchEnvironment["FRAME_LAYOUT_TITLE"]="The Lord of the Rings: The Rings of Power"
+        app.launch()
+        if app.buttons["Explore the demo"].waitForExistence(timeout:3) {app.buttons["Explore the demo"].tap()}
+        app.tabBars.buttons["Home"].tap()
+        let hero=app.buttons["featured-title"]
+        XCTAssertTrue(hero.waitForExistence(timeout:15))
+        XCTAssertGreaterThanOrEqual(hero.frame.minX,app.frame.minX)
+        XCTAssertLessThanOrEqual(hero.frame.maxX,app.frame.maxX)
+        XCTAssertTrue(hero.label.contains("The Rings of Power"))
+        app.buttons["Profile and settings"].tap()
+        XCTAssertTrue(app.buttons["Playback & downloads"].waitForExistence(timeout:8))
+        app.buttons["Playback & downloads"].tap()
+        XCTAssertTrue(app.switches["Play next episode automatically"].exists)
+    }
     private func seconds(_ label: String) -> Double {
         label.split(separator: ":").reduce(0.0) { $0 * 60 + (Double($1) ?? 0) }
     }

@@ -13,6 +13,9 @@ enum DemoCatalogue {
     ]
     static let titles: [Movie] = {
         var series = Movie(id: 91001, title: "Open Film Sessions", type: "tv", overview: "Two short introductions to Blender's open films.", poster: "frame-art:pass")
+        #if DEBUG
+        if let title=ProcessInfo.processInfo.environment["FRAME_LAYOUT_TITLE"] { series.title=title }
+        #endif
         series.genres = ["Animation", "Adventure"]; series.episodeCount = 2
         series.runtime = 1; series.release_date = "2010"; series.cast = ["Halina Reijn", "Thom Hoffman"]
         var film = Movie(id: 91002, title: "Big Buck Bunny", overview: "A gentle giant stands up to three woodland bullies. c 2008 Blender Foundation, bigbuckbunny.org. CC BY 3.0.", poster: "frame-art:meadow")

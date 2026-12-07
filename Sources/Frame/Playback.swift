@@ -291,6 +291,10 @@ struct AirPlayPicker: UIViewRepresentable {
     @Environment(\.scenePhase) var phase
     @StateObject private var playback: Playback
     @StateObject private var picture = PictureController()
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var interaction = 0
+    @State private var optionsOpen = false
     @State private var controls = true
     @State private var scrubbing: Double?
     @State private var advanced = false
@@ -304,52 +308,48 @@ struct AirPlayPicker: UIViewRepresentable {
         ZStack {
             Color.black.ignoresSafeArea()
             VideoCanvas(player: playback.player, picture:picture).ignoresSafeArea().accessibilityHidden(true)
-            Button { controls.toggle() } label: { Color.clear.contentShape(Rectangle()) }
+            Button { interaction += 1; controls.toggle() } label: { Color.clear.contentShape(Rectangle()) }
                 .buttonStyle(.plain).accessibilityLabel(controls ? "Hide playback controls" : "Show playback controls")
             if controls {
                 VStack(spacing:0) {
-                    HStack {
-                        icon("chevron.down", "Close player") { dismiss() }
-                        Text(request.movie.episodeTitle ?? request.movie.title).font(.headline).lineLimit(2)
-                        Spacer()
-                        if picture.possible { icon("pip.enter", "Picture in Picture") { picture.toggle() } }
+                    HStack(spacing:8) {
+                        icon("chevron.down","Close player"){dismiss()}
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(request.movie.title).font(.headline).lineLimit(2)
+                            if request.movie.mediaType != "movie" {
+                                Text("S\(request.movie.season) E\(request.movie.episode)" + (request.movie.episodeTitle.map { " · " + $0 } ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength:0)
+                        if picture.possible { icon("pip.enter","Picture in Picture"){picture.toggle()} }
                         AirPlayPicker().frame(width:44,height:44).accessibilityLabel("AirPlay")
-                    }.padding(.horizontal).background(.black.opacity(0.85))
-                    Spacer()
-                    HStack(spacing:24) {
+                    }.padding(.horizontal,12).padding(.bottom,12)
+                    .background(LinearGradient(colors:[.black.opacity(0.92),.black.opacity(0.7),.clear],startPoint:.top,endPoint:.bottom).ignoresSafeArea(edges:.top))
+                    Spacer(minLength:0)
+                    HStack(spacing:22) {
                         icon("gobackward.10","Back 10 seconds") { playback.seek(playback.position - 10) }
-                        icon(playback.playing ? "pause.fill" : "play.fill",playback.playing ? "Pause" : "Play") { playback.toggle() }
+                        Button { interaction += 1; playback.toggle() } label: {
+                            Image(systemName:playback.playing ? "pause.fill" : "play.fill")
+                                .font(.title2.bold()).foregroundStyle(.black).frame(width:60,height:60).background(.mint,in:Circle())
+                        }.buttonStyle(.plain).accessibilityLabel(playback.playing ? "Pause" : "Play")
                         icon("goforward.10","Forward 10 seconds") { playback.seek(playback.position + 10) }
-                    }.font(.title2).padding(.horizontal,12).background(.black.opacity(0.84),in:Capsule())
-                    Spacer()
-                    VStack(spacing:3) {
+                    }.font(.title3.bold()).shadow(radius:5)
+                    Spacer(minLength:0)
+                    VStack(alignment:.leading,spacing:0) {
                         skips
-                        HStack {
+                        Slider(value:Binding(get:{ min(playback.duration,max(0,scrubbing ?? playback.position)) },set:{scrubbing=$0}),in:0...max(1,playback.duration),onEditingChanged:{ editing in
+                            interaction += 1
+                            if !editing, let seconds=scrubbing {playback.seek(seconds);scrubbing=nil}
+                        }).accessibilityLabel("Playback position").accessibilityIdentifier("scrubber").tint(.mint)
+                        HStack(spacing:6) {
                             Text(clock(scrubbing ?? playback.position)).accessibilityIdentifier("elapsed")
-                            Slider(value:Binding(get:{ min(playback.duration,max(0,scrubbing ?? playback.position)) },set:{scrubbing=$0}), in:0...max(1,playback.duration),onEditingChanged:{ editing in
-                                if !editing, let seconds=scrubbing { playback.seek(seconds); scrubbing=nil }
-                            }).accessibilityLabel("Playback position").accessibilityIdentifier("scrubber")
-                            Text("-"+clock(playback.duration-(scrubbing ?? playback.position)))
-                        }.font(.caption.monospacedDigit())
-                        HStack {
-                            Menu("Speed") { ForEach([0.5,0.75,1,1.25,1.5,2],id:\.self) { rate in Button(String(format:"%.2gx",rate)) { playback.speed(Float(rate)) } } }
+                            Text("−" + clock(playback.duration - (scrubbing ?? playback.position))).foregroundStyle(.secondary)
                             Spacer()
-                            Menu("Audio") {
-                                if playback.audioOptions.isEmpty { Text("Original audio") }
-                                ForEach(Array(playback.audioOptions.enumerated()),id:\.offset) { _,opt in Button(opt.displayName){playback.setAudio(opt)} }
-                            }
-                            Spacer()
-                            Menu("Captions") {
-                                Button("Off"){playback.setNativeSubtitle(nil)}
-                                ForEach(Array(playback.subtitleOptions.enumerated()),id:\.offset) { _,opt in Button(opt.displayName){playback.setNativeSubtitle(opt)} }
-                                ForEach(playback.externalCaptions,id:\.id) { opt in Button(opt.label){playback.setExternalSubtitle(opt.id)} }
-                            }
-                            if !playback.isOffline, let choices=playback.ticket?.sortedVariants, !choices.isEmpty {
-                                Spacer()
-                                Menu("Quality"){Button("Auto"){playback.setQuality("auto")};ForEach(choices){v in Button(v.label){playback.setQuality(v.id)}}}
-                            }
-                        }.buttonStyle(.borderless).controlSize(.large).frame(minHeight:44)
-                    }.padding(.horizontal).background(.black.opacity(0.86))
+                            Button { optionsOpen = true } label: { Label("Options",systemImage:"slider.horizontal.3").frame(minHeight:44) }
+                                .accessibilityLabel("Playback options")
+                        }.font(.subheadline.monospacedDigit())
+                    }.padding(.horizontal,20).padding(.top,18)
+                    .background(LinearGradient(colors:[.clear,.black.opacity(0.8),.black],startPoint:.top,endPoint:.bottom).ignoresSafeArea(edges:.bottom))
                 }
             }
             if !playback.captionText.isEmpty {
@@ -362,6 +362,34 @@ struct AirPlayPicker: UIViewRepresentable {
                     .padding().background(.black,in:RoundedRectangle(cornerRadius:12))
             }
         }.foregroundStyle(.white)
+        .sheet(isPresented:$optionsOpen) {
+            NavigationStack { List {
+                            Menu("Speed") { ForEach([0.5,0.75,1,1.25,1.5,2],id:\.self) { rate in Button(String(format:"%.2gx",rate)) { playback.speed(Float(rate)) } } }
+                            Menu("Audio") {
+                                if playback.audioOptions.isEmpty { Text("Original audio") }
+                                ForEach(Array(playback.audioOptions.enumerated()),id:\.offset) { _,opt in Button(opt.displayName){playback.setAudio(opt)} }
+                            }
+                            Menu("Captions") {
+                                Button("Off"){playback.setNativeSubtitle(nil)}
+                                ForEach(Array(playback.subtitleOptions.enumerated()),id:\.offset) { _,opt in Button(opt.displayName){playback.setNativeSubtitle(opt)} }
+                                ForEach(playback.externalCaptions,id:\.id) { opt in Button(opt.label){playback.setExternalSubtitle(opt.id)} }
+                            }
+                            if !playback.isOffline, let choices=playback.ticket?.sortedVariants, !choices.isEmpty {
+                                    Menu("Quality"){Button("Auto"){playback.setQuality("auto")};ForEach(choices){v in Button(v.label){playback.setQuality(v.id)}}}
+                            }
+
+            }.navigationTitle("Playback options").navigationBarTitleDisplayMode(.inline)
+             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { optionsOpen=false } } }
+            }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+        }
+        .onChange(of:playback.playing) { _, playing in if !playing { controls=true }; interaction += 1 }
+        .onChange(of:optionsOpen) { _,_ in interaction += 1 }
+        .task(id:"\(interaction)-\(controls)-\(voiceOver)") {
+            guard controls, playback.playing, !voiceOver, !optionsOpen, scrubbing == nil else {return}
+            do { try await Task.sleep(for:.seconds(5)) } catch {return}
+            guard playback.playing, scrubbing == nil, !optionsOpen else {return}
+            withAnimation(reduceMotion ? nil : .easeOut(duration:0.18)) {controls=false}
+        }
         .task { playback.start() }
         .onDisappear { playback.stop() }
         .onChange(of:phase) { _, phase in if phase != .active { playback.savePosition() } }
@@ -393,7 +421,7 @@ struct AirPlayPicker: UIViewRepresentable {
     }
     private func playNext() { if !advanced, let next { advanced=true; model.play(next) } }
     private func icon(_ symbol:String,_ name:String,action:@escaping ()->Void) -> some View {
-        Button(action:action){ Image(systemName:symbol).frame(minWidth:44,minHeight:44) }.accessibilityLabel(name)
+        Button { interaction += 1; action() } label: { Image(systemName:symbol).frame(minWidth:44,minHeight:44).background(.black.opacity(0.62),in:Circle()) }.accessibilityLabel(name)
     }
     private func clock(_ seconds:Double) -> String {
         let value = Int(max(0, seconds.isFinite ? seconds : 0))

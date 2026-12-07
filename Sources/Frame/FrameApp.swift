@@ -296,11 +296,14 @@ final class AppState: ObservableObject {
     var fills = false
     @State private var image: UIImage?
     var body: some View {
-        ZStack {
-            Rectangle().fill(Color.white.opacity(0.08))
-            if let image { Image(uiImage: image).resizable().aspectRatio(contentMode:fills ? .fill : .fit) }
-            else { Image(systemName: "film").font(.largeTitle).foregroundStyle(.secondary) }
-        }
+        Rectangle().fill(Color(red:0.07,green:0.14,blue:0.15))
+            .overlay {
+                if let image { Image(uiImage:image).resizable().aspectRatio(contentMode:fills ? .fill : .fit) }
+                else {
+                    LinearGradient(colors:[.mint.opacity(0.19),.black.opacity(0.4)],startPoint:.topLeading,endPoint:.bottomTrailing)
+                        .overlay { Image(systemName:movie.mediaType == "movie" ? "film.stack" : "tv").font(.title).foregroundStyle(.mint.opacity(0.72)) }
+                }
+            }.clipped()
         .accessibilityLabel(movie.title)
         .task(id: movie.poster_path) {
             image = nil
@@ -308,8 +311,11 @@ final class AppState: ObservableObject {
                let local = UIImage(contentsOfFile:Downloads.directory.appendingPathComponent(cached).path) {
                 image = local; return
             }
-            guard model.phase != .offline, let path = movie.poster_path else { return }
-            if let bytes = try? await api.image(path) { image = UIImage(data: bytes) }
+            guard model.phase != .offline else { return }
+            for path in [movie.poster_path,movie.backdrop_path].compactMap({$0}).filter({!$0.isEmpty}) {
+                if let bytes=try? await api.image(path), let loaded=UIImage(data:bytes), !Task.isCancelled { image=loaded; return }
+                if Task.isCancelled { return }
+            }
         }
     }
 }

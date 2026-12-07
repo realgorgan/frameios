@@ -250,7 +250,15 @@ final class FrameAPI {
     func image(_ path: String) async throws -> Data {
         if isDemo, path.hasPrefix("frame-art:"), let bytes = DemoCatalogue.artwork(path) { return bytes }
         let imagePath: String
-        if let source = URL(string: path), let host = source.host, source.scheme == "https", ["s3.anilist.co", "s4.anilist.co"].contains(host) {
+        if path.range(of: #"^/media/image/(?:tmdb|movy|anilist3|anilist4)/[A-Za-z0-9_./%-]+$"#,options:.regularExpression) != nil, !path.contains("..") {
+            imagePath = String(path.dropFirst())
+        } else if path.hasPrefix("/img/"), !path.contains("..") {
+            imagePath = "media/image/movy" + path
+        } else if let source=URL(string:path), source.scheme == "https", source.host == "image.tmdb.org", source.path.hasPrefix("/t/p/") {
+            imagePath = "media/image/tmdb" + source.path
+        } else if let source=URL(string:path), source.scheme == "https", source.host == "www.movy.sx", source.path.hasPrefix("/img/") {
+            imagePath = "media/image/movy" + source.path
+        } else if let source = URL(string: path), let host = source.host, source.scheme == "https", ["s3.anilist.co", "s4.anilist.co"].contains(host) {
             imagePath = "media/image/" + (host == "s3.anilist.co" ? "anilist3" : "anilist4") + source.path
         } else {
             guard path.range(of: "^/[A-Za-z0-9_-]+\\.(jpg|jpeg|png|webp)$", options: .regularExpression) != nil else { throw FrameError.invalidResponse }
