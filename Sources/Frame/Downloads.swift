@@ -2,7 +2,9 @@
 import Foundation
 import AVFoundation
 import Combine
+#if SWIFT_PACKAGE
 import FrameCore
+#endif
 
 struct LocalCaption: Codable, Identifiable {
     let id: String
@@ -27,6 +29,14 @@ struct SavedMovie: Codable, Identifiable {
     var error: String?
     var selectionCount = 1
     var completedSelections = 0
+    var offlineGrant: Bool?
+    var licenceExpiry: Double?
+    var storedBytes: Int64?
+    var savedIntro: PlaybackTicket.Interval?
+    var savedRecap: PlaybackTicket.Interval?
+    var licenceExpired: Bool {
+        offlineGrant != true || (licenceExpiry.map { $0 <= Date().timeIntervalSince1970 } ?? false)
+    }
     var localURL: URL? { relativePath.map { URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent($0) } }
 }
 
@@ -113,9 +123,9 @@ final class Downloads: NSObject, ObservableObject {
         save()
     }
     func begin(movie: Movie, api: FrameAPI, variantID: String?) {
-        guard let account = api.account else { return }
+        guard let account = api.account, let profile = api.selectedProfileID else { return }
         let owner = api.configuration.key + ":" + account.id
-        guard !items.contains(where: { $0.owner == owner && $0.movie.playbackKey == movie.playbackKey && $0.status != .failed }) else { return }
+        guard !items.contains(where: { $0.owner == owner && $0.profileID == profile && $0.movie.playbackKey == movie.playbackKey }) else { return }
         let id = UUID()
         items.append(SavedMovie(id: id, owner: owner, movie: movie, quality: "Auto", variantID: variantID))
         update(id) { $0.profileID = api.selectedProfileID }
@@ -131,6 +141,13 @@ final class Downloads: NSObject, ObservableObject {
                 let available = try Self.directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? Int64.max
                 guard available > 256 * 1024 * 1024 else { throw FrameError.server("Free at least 256 MB before starting a download. Movies usually need substantially more space.") }
                 let ticket = try await api.ticket(for: movie)
+                guard let policy = ticket.download, policy.permitsClearOffline else {
+                    throw FrameError.server("This provider has not granted offline playback for this title. Stream it while connected.")
+                }
+                self.update(id) {
+                    $0.offlineGrant = true; $0.licenceExpiry = policy.expiresAt
+                    $0.savedIntro = ticket.intro; $0.savedRecap = ticket.recap
+                }
                 let variant = ticket.variants.first { $0.id == variantID }
                 guard variantID == nil || variant != nil else { throw FrameError.server("That quality is no longer available. Choose another quality.") }
                 let url = variant?.proxyUrl ?? ticket.proxyUrl
@@ -223,18 +240,30 @@ final class Downloads: NSObject, ObservableObject {
         }
     }
     private func identify(_ task: URLSessionTask) -> UUID? { task.taskDescription.flatMap(UUID.init(uuidString:)) }
+    private static func bytes(at url: URL) -> Int64 {
+        let key: URLResourceKey = .fileSizeKey
+        if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
+            return Int64((try? url.resourceValues(forKeys: [key]).fileSize) ?? 0)
+        }
+        let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [key])
+        var total: Int64 = 0
+        while let file = files?.nextObject() as? URL {
+            total += Int64((try? file.resourceValues(forKeys: [key]).fileSize) ?? 0)
+        }
+        return total
+    }
     private func storeLocation(_ location: URL, id: UUID) {
-        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).standardizedFileURL.path + "/"
-        guard location.standardizedFileURL.path.hasPrefix(home) else {
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        guard location.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(home) else {
             update(id) { $0.status = .failed; $0.error = "iOS returned an invalid download location." }; return
         }
-        update(id) { $0.relativePath = String(location.standardizedFileURL.path.dropFirst(home.count)) }
+        update(id) { $0.relativePath = String(location.resolvingSymlinksInPath().standardizedFileURL.path.dropFirst(home.count)) }
     }
 }
 
 extension Downloads: AVAssetDownloadDelegate, URLSessionDownloadDelegate {
     nonisolated func urlSession(_ session: URLSession, aggregateAssetDownloadTask task: AVAggregateAssetDownloadTask, willDownloadTo location: URL) {
-        Task { @MainActor in if let id = self.identify(task) { self.storeLocation(location, id: id) } }
+        MainActor.assumeIsolated { if let id = self.identify(task) { self.storeLocation(location, id: id) } }
     }
     nonisolated func urlSession(_ session: URLSession, aggregateAssetDownloadTask task: AVAggregateAssetDownloadTask,
         didLoad timeRange: CMTimeRange, totalTimeRangesLoaded ranges: [NSValue], timeRangeExpectedToLoad expected: CMTimeRange, for selection: AVMediaSelection) {
@@ -269,7 +298,7 @@ extension Downloads: AVAssetDownloadDelegate, URLSessionDownloadDelegate {
             }
             try FileManager.default.moveItem(at: location, to: destination)
             try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: destination.path)
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard self.items.contains(where: { $0.id == id }) else { try? FileManager.default.removeItem(at: destination); return }
                 self.storeLocation(destination, id: id)
             }
@@ -281,6 +310,7 @@ extension Downloads: AVAssetDownloadDelegate, URLSessionDownloadDelegate {
             self.update(id) { item in
                 if let error { item.status = .failed; item.error = "Download interrupted or authorization expired. Connect and retry. \(error.localizedDescription)" }
                 else if item.status != .failed, let url = item.localURL, FileManager.default.fileExists(atPath: url.path) {
+                    item.storedBytes = Self.bytes(at: url)
                     item.status = .ready; item.progress = 1
                 } else if item.status != .failed { item.status = .failed; item.error = "The download did not produce a playable file. Retry while connected." }
             }

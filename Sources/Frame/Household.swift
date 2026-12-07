@@ -1,7 +1,9 @@
 #if os(iOS)
 import Foundation
 import Combine
+#if SWIFT_PACKAGE
 import FrameCore
+#endif
 
 struct Profile: Identifiable {
     var raw: [String: JSONValue]
@@ -55,7 +57,13 @@ struct Profile: Identifiable {
                 root = .object(["profiles": .array([.object(profile.raw)]), "preferences": .object([:])])
             }
         }
-        if online { await sync() }
+        if activeID == nil, let last = UserDefaults.standard.string(forKey: "profile." + namespace),
+           let profile = profiles.first(where: { $0.id == last && $0.pinHash == nil }) {
+            activeID = profile.id
+        }
+        api.selectedProfileID = activeID
+        persist()
+        if online && !api.isDemo { await sync() }
     }
     func lock() {networkAllowed=false;syncTask?.cancel();activeID=nil;api?.selectedProfileID=nil}
     func select(_ profile: Profile, pin: String) async throws {
@@ -64,6 +72,7 @@ struct Profile: Identifiable {
             guard derived == hash else { throw FrameError.server("Incorrect profile PIN.") }
         }
         activeID = profile.id; api?.selectedProfileID = profile.id
+        UserDefaults.standard.set(profile.id, forKey: "profile." + namespace)
     }
     func editProfile(_ profile: Profile) {
         var metadata = profile.raw.filter { ["id","name","avatar","kids","pinHash","pinSalt"].contains($0.key) }
@@ -86,8 +95,32 @@ struct Profile: Identifiable {
     }
     func record(_ movie: Movie, time: Double, duration: Double) {
         guard let active, time.isFinite, duration.isFinite, time >= 0, duration > 0 else { return }
-        let value: JSONValue = .object(["key":.string(movie.playbackKey),"item":movie.cloudItem,"season":.number(Double(movie.season)),"episode":.number(Double(movie.episode)),"time":.number(time),"duration":.number(duration),"completed":.bool(duration-time < 30),"updated":.number(Date().timeIntervalSince1970*1000)])
+        let value: JSONValue = .object(["key":.string(movie.playbackKey),"item":movie.cloudItem,"season":.number(Double(movie.season)),"episode":.number(Double(movie.episode)),"time":.number(time),"duration":.number(duration),"completed":.bool(time >= duration - min(5, duration * 0.02)),"updated":.number(Date().timeIntervalSince1970*1000)])
         enqueue(Edit(profileID:active.id,field:"history",key:movie.playbackKey,value:value))
+    }
+    func removeHistory(_ movie: Movie) {
+        guard let active else { return }
+        enqueue(Edit(profileID: active.id, field: "history", key: movie.playbackKey, value: .null))
+    }
+    func markWatched(_ movie: Movie) {
+        let duration = historyEntry(movie)?["duration"]?.double ?? 1
+        record(movie, time: duration, duration: duration)
+    }
+    func resumeItem(_ movie: Movie) -> Movie {
+        guard movie.mediaType != "movie", let entry = active?.history.compactMap(\.object).first(where: {
+            $0["item"].flatMap(Movie.cloud)?.key == movie.key && $0["completed"]?.bool != true
+        }) else { return movie }
+        var result = movie
+        result.season = entry["season"]?.int ?? movie.season; result.episode = entry["episode"]?.int ?? movie.episode
+        if let stored = entry["item"].flatMap(Movie.cloud) { result.episodeCount = stored.episodeCount; result.episodeTitle = stored.episodeTitle }
+        return result
+    }
+    func historyEntry(_ movie: Movie) -> [String: JSONValue]? {
+        active?.history.first { $0.object?["key"]?.string == movie.playbackKey }?.object
+    }
+    func progress(_ movie: Movie) -> Double {
+        guard let entry = historyEntry(movie), let duration = entry["duration"]?.double, duration > 0 else { return 0 }
+        return min(1, max(0, (entry["time"]?.double ?? 0) / duration))
     }
     func playbackPreference(_ name: String, value: JSONValue) {
         guard let active else { return }
@@ -104,7 +137,9 @@ struct Profile: Identifiable {
     }
     private func enqueue(_ edit: Edit) {
         edits.removeAll { $0.profileID == edit.profileID && $0.field == edit.field && $0.key == edit.key }
-        edits.append(edit); root = apply([edit], to: root); persist()
+        if api?.isDemo != true { edits.append(edit) }
+        root = apply([edit], to: root); persist()
+        guard api?.isDemo != true else { return }
         syncTask?.cancel()
         syncTask = Task { try? await Task.sleep(nanoseconds:1_000_000_000); if !Task.isCancelled { await sync() } }
     }
@@ -127,7 +162,7 @@ struct Profile: Identifiable {
                 if edit.field == "list" { return Movie.cloud(element)?.key == edit.key }
                 return edit.field == "history" ? element.object?["key"]?.string == edit.key : element.string == edit.key
             }
-            if edit.field == "history", let remote = existing?.object?["updated"]?.double,
+            if edit.field == "history", edit.value != .null, let remote = existing?.object?["updated"]?.double,
                remote > (edit.value.object?["updated"]?.double ?? 0) { continue }
             list.removeAll { element in
                 if edit.field == "list" { return Movie.cloud(element)?.key == edit.key }
@@ -161,7 +196,8 @@ struct Profile: Identifiable {
                 let ids = Set(batch.map(\.id)); edits.removeAll { ids.contains($0.id) }
                 root = apply(edits,to:base); persist(); error = nil
                 return
-            } catch FrameError.conflict { continue }
+            } catch is CancellationError { return }
+            catch FrameError.conflict { continue }
             catch { self.error = "Changes saved on this device. Sync will retry when connected. \(error.localizedDescription)"; return }
         }
         error = FrameError.conflict.localizedDescription

@@ -3,7 +3,9 @@ import SwiftUI
 import AVKit
 import AVFoundation
 import Combine
+#if SWIFT_PACKAGE
 import FrameCore
+#endif
 
 struct PlayerRequest: Identifiable {
     let id = UUID()
@@ -38,6 +40,10 @@ final class Playback: ObservableObject {
     private let request: PlayerRequest
     private let progressKey: String
     private let household: Household?
+    @Published var playing = false
+    @Published var speed: Float = 1
+    private var readyToRecord = false
+    private var rateObservation: NSKeyValueObservation?
     private var generation = 0
     private var lastSaved = -1
     private var captionCache: [String: [CaptionCue]] = [:]
@@ -46,6 +52,14 @@ final class Playback: ObservableObject {
         self.api = api; self.request = request
         self.household = household
         progressKey = "playback.\(api.configuration.key).\(api.account?.id ?? "").\(api.selectedProfileID ?? "").\(request.movie.playbackKey)"
+        player.allowsExternalPlayback = true
+        rateObservation = player.observe(\.timeControlStatus, options:[.new]) { [weak self] player, _ in
+            let paused = player.timeControlStatus == .paused
+            Task { @MainActor in
+                self?.playing = !paused
+                if paused { self?.savePosition() }
+            }
+        }
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in self?.tick(time.seconds) }
         }
@@ -57,13 +71,14 @@ final class Playback: ObservableObject {
     }
     private func connect(autoplay: Bool = true) async {
         generation += 1; let current = generation
-        loading = true; error = nil
+        readyToRecord = false; loading = true; error = nil
         defer { if current == generation { loading = false } }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try AVAudioSession.sharedInstance().setActive(true)
             let asset: AVURLAsset
             if let download = request.download {
+                guard !download.licenceExpired else { throw FrameError.server("Offline licence expired. Connect and renew this download.") }
                 guard download.status == .ready, let url = download.localURL, FileManager.default.fileExists(atPath: url.path) else { throw FrameError.missingDownload }
                 asset = AVURLAsset(url: url)
                 if url.pathExtension == "movpkg", asset.assetCache?.isPlayableOffline != true { throw FrameError.missingDownload }
@@ -90,6 +105,7 @@ final class Playback: ObservableObject {
         catch { if current == generation { self.error = error.localizedDescription } }
     }
     private func replace(_ asset: AVURLAsset, position: Double, play: Bool, generation current: Int) async {
+        readyToRecord = false
         let item = AVPlayerItem(asset: asset)
         guard current == generation, !Task.isCancelled else { return }
         player.replaceCurrentItem(with: item)
@@ -116,7 +132,8 @@ final class Playback: ObservableObject {
             restoreSubtitle(item)
             if position > 0 { _ = await player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
             guard current == generation, !Task.isCancelled else { return }
-            if play { player.play() }
+            readyToRecord = true
+            if play { player.playImmediately(atRate: speed) }
         } catch { if current == generation { self.error = "The stream's audio or subtitle information could not load. Retry playback." } }
     }
     func setQuality(_ id: String) {
@@ -179,6 +196,10 @@ final class Playback: ObservableObject {
     }
     private func tick(_ seconds: Double) {
         guard seconds.isFinite, seconds >= 0 else { return }
+        if let download = request.download, download.licenceExpired {
+            if error == nil { player.pause(); error = "Offline licence expired. Renew the download while connected." }
+            return
+        }
         position = seconds
         let length = player.currentItem?.duration.seconds ?? 0
         if length.isFinite { duration = length }
@@ -186,16 +207,26 @@ final class Playback: ObservableObject {
         let bucket = Int(seconds / 10)
         if bucket != lastSaved { lastSaved = bucket; savePosition() }
     }
-    private func savePosition() {
+    func savePosition() {
+        guard readyToRecord else { return }
         let position = player.currentTime().seconds
         let duration = player.currentItem?.duration.seconds ?? .nan
         if position.isFinite, position >= 0 {
-            UserDefaults.standard.set(duration.isFinite && duration - position < 20 ? 0 : position, forKey: progressKey)
+            UserDefaults.standard.set(duration.isFinite && position >= duration - min(5, duration * 0.02) ? 0 : position, forKey: progressKey)
             if duration.isFinite { household?.record(request.movie,time:position,duration:duration) }
         }
     }
+    func seek(_ seconds: Double) {
+        guard duration > 0 else { return }
+        player.seek(to: CMTime(seconds: min(duration,max(0,seconds)), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    func toggle() {
+        if playing { player.pause(); savePosition() }
+        else { player.playImmediately(atRate:speed) }
+    }
+    func speed(_ rate: Float) { speed = rate; player.defaultRate = rate; if playing { player.rate = rate } }
     func stop() {
-        savePosition(); generation += 1
+        savePosition(); readyToRecord = false; generation += 1
         operation?.cancel(); renewal?.cancel(); captionOperation?.cancel(); status = nil
         player.pause(); player.replaceCurrentItem(with: nil)
         if let observer { player.removeTimeObserver(observer); self.observer = nil }
@@ -203,133 +234,169 @@ final class Playback: ObservableObject {
     }
 }
 
-@MainActor struct NativePlayer: UIViewControllerRepresentable {
-    let player: AVPlayer
-    let caption: String
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.player = player
-        controller.allowsPictureInPicturePlayback = true
-        let label = context.coordinator.label
-        if let overlay = controller.contentOverlayView {
-            overlay.addSubview(label); label.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                label.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
-                label.leadingAnchor.constraint(greaterThanOrEqualTo: overlay.leadingAnchor, constant: 24),
-                label.trailingAnchor.constraint(lessThanOrEqualTo: overlay.trailingAnchor, constant: -24),
-                label.bottomAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.bottomAnchor, constant: -64)
-            ])
-        }
-        return controller
-    }
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-        context.coordinator.label.text = caption
-        let size=UserDefaults.standard.double(forKey:"captionSize")
-        context.coordinator.label.font = .systemFont(ofSize: size > 0 ? min(40,max(16,size)) : 22,weight:.semibold)
-        context.coordinator.label.isHidden = caption.isEmpty
-    }
-    final class Coordinator {
-        let label: UILabel = {
-            let label = UILabel(); label.numberOfLines = 0; label.textAlignment = .center
-            label.textColor = .white; label.font = .preferredFont(forTextStyle: .title3)
-            label.adjustsFontForContentSizeCategory = true
-            label.backgroundColor = UIColor.black.withAlphaComponent(0.75); label.layer.cornerRadius = 5
-            label.clipsToBounds = true; label.isAccessibilityElement = true
-            return label
-        }()
-    }
+// AVPlayerLayer, PiP and the system route picker provide the native video and
+// route surfaces. Transport, tracks, captions and settings are SwiftUI views.
+final class VideoSurface: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var video: AVPlayerLayer { layer as! AVPlayerLayer }
 }
-
+@MainActor final class PictureController: NSObject, ObservableObject, AVPictureInPictureControllerDelegate {
+    private var controller: AVPictureInPictureController?
+    private var observation: NSKeyValueObservation?
+    @Published var possible = false
+    func attach(_ layer: AVPlayerLayer) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        controller = AVPictureInPictureController(playerLayer:layer)
+        controller?.delegate = self
+        controller?.canStartPictureInPictureAutomaticallyFromInline = true
+        observation = controller?.observe(\.isPictureInPicturePossible, options:[.initial,.new]) { [weak self] pip, _ in
+            let value = pip.isPictureInPicturePossible
+            Task { @MainActor in self?.possible = value }
+        }
+    }
+    func toggle() {
+        guard let controller else { return }
+        if controller.isPictureInPictureActive { controller.stopPictureInPicture() }
+        else { controller.startPictureInPicture() }
+    }
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) { completionHandler(true) }
+}
+struct VideoCanvas: UIViewRepresentable {
+    let player: AVPlayer
+    let picture: PictureController
+    func makeUIView(context: Context) -> VideoSurface {
+        let surface = VideoSurface()
+        surface.video.videoGravity = .resizeAspect
+        surface.video.player = player
+        picture.attach(surface.video)
+        return surface
+    }
+    func updateUIView(_ view: VideoSurface, context: Context) { }
+}
+struct AirPlayPicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white; picker.activeTintColor = .systemMint; picker.prioritizesVideoDevices = true
+        return picker
+    }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
 @MainActor struct PlayerScreen: View {
     let request: PlayerRequest
-    @StateObject private var playback: Playback
     let household: Household?
-    @EnvironmentObject private var model: AppState
+    @EnvironmentObject var model: AppState
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.scenePhase) var phase
+    @StateObject private var playback: Playback
+    @StateObject private var picture = PictureController()
+    @State private var controls = true
+    @State private var scrubbing: Double?
     @State private var advanced = false
-    @Environment(\.dismiss) private var dismiss
+    @AppStorage("captionSize") private var captionSize = 22.0
+    @ScaledMetric(relativeTo:.body) private var captionScale: CGFloat = 1
     init(api: FrameAPI, request: PlayerRequest, household: Household? = nil) {
-        self.request = request
-        self.household = household
-        _playback = StateObject(wrappedValue: Playback(api: api, request: request, household: household))
+        self.request = request; self.household = household
+        _playback = StateObject(wrappedValue: Playback(api:api, request:request, household:household))
     }
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                NativePlayer(player: playback.player, caption: playback.captionText)
-                    .overlay { if playback.loading { ProgressView().tint(.white) } }
-                if let error = playback.error {
-                    Text(error).font(.callout).foregroundStyle(.orange).padding(.horizontal)
-                    Button("Retry playback") { playback.start() }
-                }
-                if let marker = household?.intro(for: request.movie), playback.position >= marker.0, playback.position < marker.1 {
-                    Button("Skip intro") { playback.player.seek(to:CMTime(seconds:marker.1,preferredTimescale:600)) }
-                }
-                if nextMovie != nil, playback.duration > 0, playback.duration-playback.position <= 15 {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VideoCanvas(player: playback.player, picture:picture).ignoresSafeArea().accessibilityHidden(true)
+            Button { controls.toggle() } label: { Color.clear.contentShape(Rectangle()) }
+                .buttonStyle(.plain).accessibilityLabel(controls ? "Hide playback controls" : "Show playback controls")
+            if controls {
+                VStack(spacing:0) {
                     HStack {
-                        Text("Next episode in \(max(0,Int(playback.duration-playback.position)))s").font(.callout)
+                        icon("chevron.down", "Close player") { dismiss() }
+                        Text(request.movie.episodeTitle ?? request.movie.title).font(.headline).lineLimit(2)
                         Spacer()
-                        Button("Play next") {playNext()}.buttonStyle(.borderedProminent)
-                    }.padding(.horizontal)
-                }
-                HStack {
-                    Menu {
-                        if playback.isOffline { Text("Downloaded quality") }
-                        else {
-                            Button("Auto" + (playback.selectedQuality == "auto" ? " ✓" : "")) { playback.setQuality("auto") }
-                            ForEach(playback.ticket?.sortedVariants ?? []) { variant in
-                                Button(variant.label + (playback.selectedQuality == variant.id ? " ✓" : "")) { playback.setQuality(variant.id) }
+                        if picture.possible { icon("pip.enter", "Picture in Picture") { picture.toggle() } }
+                        AirPlayPicker().frame(width:44,height:44).accessibilityLabel("AirPlay")
+                    }.padding(.horizontal).background(.black.opacity(0.85))
+                    Spacer()
+                    HStack(spacing:24) {
+                        icon("gobackward.10","Back 10 seconds") { playback.seek(playback.position - 10) }
+                        icon(playback.playing ? "pause.fill" : "play.fill",playback.playing ? "Pause" : "Play") { playback.toggle() }
+                        icon("goforward.10","Forward 10 seconds") { playback.seek(playback.position + 10) }
+                    }.font(.title2).padding(.horizontal,12).background(.black.opacity(0.84),in:Capsule())
+                    Spacer()
+                    VStack(spacing:3) {
+                        skips
+                        HStack {
+                            Text(clock(scrubbing ?? playback.position)).accessibilityIdentifier("elapsed")
+                            Slider(value:Binding(get:{ min(playback.duration,max(0,scrubbing ?? playback.position)) },set:{scrubbing=$0}), in:0...max(1,playback.duration),onEditingChanged:{ editing in
+                                if !editing, let seconds=scrubbing { playback.seek(seconds); scrubbing=nil }
+                            }).accessibilityLabel("Playback position").accessibilityIdentifier("scrubber")
+                            Text("-"+clock(playback.duration-(scrubbing ?? playback.position)))
+                        }.font(.caption.monospacedDigit())
+                        HStack {
+                            Menu("Speed") { ForEach([0.5,0.75,1,1.25,1.5,2],id:\.self) { rate in Button(String(format:"%.2gx",rate)) { playback.speed(Float(rate)) } } }
+                            Spacer()
+                            Menu("Audio") {
+                                if playback.audioOptions.isEmpty { Text("Original audio") }
+                                ForEach(Array(playback.audioOptions.enumerated()),id:\.offset) { _,opt in Button(opt.displayName){playback.setAudio(opt)} }
                             }
-                        }
-                    } label: { Label("Quality", systemImage: "slider.horizontal.3") }
-                    Spacer()
-                    Menu {
-                        if playback.audioOptions.isEmpty { Text("Original audio") }
-                        ForEach(Array(playback.audioOptions.enumerated()), id: \.offset) { _, option in
-                            Button(option.displayName + (playback.selectedAudio == option.displayName ? " ✓" : "")) { playback.setAudio(option) }
-                        }
-                    } label: { Label("Audio", systemImage: "waveform") }
-                    Spacer()
-                    Menu {
-                        Button("Off" + (playback.selectedSubtitle == "off" ? " ✓" : "")) { playback.setNativeSubtitle(nil) }
-                        ForEach(Array(playback.subtitleOptions.enumerated()), id: \.offset) { _, option in
-                            Button(option.displayName + (playback.selectedSubtitle == "native:" + option.displayName ? " ✓" : "")) { playback.setNativeSubtitle(option) }
-                        }
-                        ForEach(playback.externalCaptions, id: \.id) { caption in
-                            Button(caption.label + (playback.selectedSubtitle == caption.id ? " ✓" : "")) { playback.setExternalSubtitle(caption.id) }
-                        }
-                    } label: { Label("Subtitles", systemImage: "captions.bubble") }
-                }.font(.callout).padding(.horizontal).padding(.bottom)
-                Menu("Playback speed") {
-                    ForEach([0.5,0.75,1,1.25,1.5,2],id:\.self) { speed in
-                        Button(String(format:"%.2g×",speed)) { playback.player.rate = Float(speed) }
-                    }
-                }.padding(.bottom,8)
+                            Spacer()
+                            Menu("Captions") {
+                                Button("Off"){playback.setNativeSubtitle(nil)}
+                                ForEach(Array(playback.subtitleOptions.enumerated()),id:\.offset) { _,opt in Button(opt.displayName){playback.setNativeSubtitle(opt)} }
+                                ForEach(playback.externalCaptions,id:\.id) { opt in Button(opt.label){playback.setExternalSubtitle(opt.id)} }
+                            }
+                            if !playback.isOffline, let choices=playback.ticket?.sortedVariants, !choices.isEmpty {
+                                Spacer()
+                                Menu("Quality"){Button("Auto"){playback.setQuality("auto")};ForEach(choices){v in Button(v.label){playback.setQuality(v.id)}}}
+                            }
+                        }.buttonStyle(.borderless).controlSize(.large).frame(minHeight:44)
+                    }.padding(.horizontal).background(.black.opacity(0.86))
+                }
             }
-            .background(.black)
-            .navigationTitle(request.movie.title).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-        }
+            if !playback.captionText.isEmpty {
+                VStack { Spacer(); Text(playback.captionText).font(.system(size:captionSize * captionScale,weight:.semibold))
+                    .multilineTextAlignment(.center).padding(6).background(.black.opacity(0.85)).padding(.bottom,controls ? 116 : 24) }.allowsHitTesting(false)
+            }
+            if playback.loading { ProgressView().accessibilityLabel("Loading video") }
+            if let error = playback.error {
+                VStack { Text(error); Button("Retry"){playback.start()}; Button("Close"){dismiss()} }
+                    .padding().background(.black,in:RoundedRectangle(cornerRadius:12))
+            }
+        }.foregroundStyle(.white)
         .task { playback.start() }
-        .onChange(of:playback.position) {_,position in
-            if household?.active?.autoNext == true, playback.duration > 1, position >= playback.duration-0.5 {playNext()}
-        }
         .onDisappear { playback.stop() }
-        .preferredColorScheme(.dark)
-    }
-    private var nextMovie:Movie? {
-        guard request.movie.mediaType != "movie",request.movie.episode < (request.movie.episodeCount ?? 0) else{return nil}
-        var m=request.movie;m.episode += 1
-        if request.download != nil {
-            guard let owner=model.owner,model.downloads.forOwner(owner).contains(where:{$0.movie.playbackKey == m.playbackKey && $0.status == .ready}) else{return nil}
+        .onChange(of:phase) { _, phase in if phase != .active { playback.savePosition() } }
+        .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)) { note in
+            guard let item = note.object as? AVPlayerItem, item === playback.player.currentItem else { return }
+            playback.savePosition()
+            if household?.active?.autoNext == true { playNext() }
         }
+    }
+    @ViewBuilder private var skips: some View {
+        HStack {
+            if let marker = playback.ticket?.recap ?? request.download?.savedRecap, marker.contains(playback.position) {
+                Button("Skip recap"){playback.seek(marker.end)}
+            }
+            if let marker = playback.ticket?.intro ?? request.download?.savedIntro, marker.contains(playback.position) {
+                Button("Skip intro"){playback.seek(marker.end)}
+            } else if let marker = household?.intro(for:request.movie), playback.position >= marker.0 && playback.position < marker.1 {
+                Button("Skip intro"){playback.seek(marker.1)}
+            }
+            if next != nil, playback.duration > 0, playback.duration - playback.position < 15 { Button("Next episode"){playNext()} }
+        }
+    }
+    private var next: Movie? {
+        var m = request.movie
+        guard m.mediaType != "movie", m.episode < (m.episodeCount ?? 0) else {return nil}
+        m.episode += 1; m.episodeTitle = nil
+        if model.phase == .offline { return model.visibleDownloads.first { $0.movie.playbackKey == m.playbackKey && $0.status == .ready && !$0.licenceExpired }?.movie }
         return m
     }
-    private func playNext() {
-        guard !advanced,let next=nextMovie else{return};advanced=true
-        let saved=request.download == nil ? nil : model.owner.flatMap {owner in model.downloads.forOwner(owner).first{$0.movie.playbackKey == next.playbackKey && $0.status == .ready}}
-        model.player=PlayerRequest(movie:next,download:saved)
+    private func playNext() { if !advanced, let next { advanced=true; model.play(next) } }
+    private func icon(_ symbol:String,_ name:String,action:@escaping ()->Void) -> some View {
+        Button(action:action){ Image(systemName:symbol).frame(minWidth:44,minHeight:44) }.accessibilityLabel(name)
+    }
+    private func clock(_ seconds:Double) -> String {
+        let value = Int(max(0, seconds.isFinite ? seconds : 0))
+        return value >= 3600 ? String(format:"%d:%02d:%02d",value/3600,value/60%60,value%60) : String(format:"%d:%02d",value/60,value%60)
     }
 }
-
 #endif

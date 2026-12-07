@@ -1,7 +1,10 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import Network
+#if SWIFT_PACKAGE
 import FrameCore
+#endif
 
 @MainActor
 final class AppState: ObservableObject {
@@ -14,13 +17,68 @@ final class AppState: ObservableObject {
     @Published var player: PlayerRequest?
     let downloads = Downloads()
     let household = Household()
+    private let monitor = NWPathMonitor()
+    private var reachable: Bool?
+    private var booted = false
     private var generation = 0
+    var visibleDownloads: [SavedMovie] {
+        guard let owner, let profile = household.activeID else { return [] }
+        return downloads.forOwner(owner).filter { $0.profileID == profile }
+    }
+    func play(_ movie: Movie) {
+        let saved = visibleDownloads.first { $0.movie.playbackKey == movie.playbackKey && $0.status == .ready }
+        if let saved, saved.licenceExpired { error = "Your offline licence expired. Connect and renew the download."; return }
+        if phase == .offline && saved == nil { error = "Download this episode while connected to watch it offline."; return }
+        player = PlayerRequest(movie: saved?.movie ?? movie, download: saved)
+    }
+    func startDemo() async {
+        generation += 1
+        api = FrameAPI(configuration: .demo)
+        UserDefaults.standard.set(true, forKey: "frame.demo")
+        await restoreDemo()
+    }
+    private func restoreDemo() async {
+        do {
+            try api.createDemoAccount()
+            await household.attach(api, online: false)
+            if household.activeID == nil, let profile = household.profiles.first, profile.pinHash == nil { try await household.select(profile, pin: "") }
+            phase = reachable == false ? .offline : .online
+        } catch { self.error = error.localizedDescription }
+    }
+    func boot() async {
+        if UserDefaults.standard.bool(forKey: "frame.demo") { await startDemo() }
+        else if api.account != nil {
+            await household.attach(api, online: false)
+            phase = .offline
+        }
+        booted = true
+        #if DEBUG
+        if let forced = ProcessInfo.processInfo.environment["FRAME_DEMO_NETWORK"], api.isDemo {
+            await connectionChanged(forced == "online")
+            return
+        }
+        #endif
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor in await self?.connectionChanged(online) }
+        }
+        monitor.start(queue: DispatchQueue(label: "Frame.connectivity"))
+    }
+    private func connectionChanged(_ online: Bool) async {
+        guard booted, reachable != online else { return }
+        reachable = online
+        guard api.account != nil else { return }
+        if api.isDemo { phase = online ? .online : .offline; return }
+        if online { await connect(allowChallenge: false) }
+        else { offline() }
+    }
     var owner: String? { api.account.map { api.configuration.key + ":" + $0.id } }
     init() {
         AppDelegate.downloads = downloads
         do { try api.restore() } catch { self.error = error.localizedDescription }
     }
     func connect(allowChallenge: Bool = true) async {
+        if api.isDemo { phase = reachable == false ? .offline : .online; return }
         generation += 1; let current = generation
         busy = true; error = nil
         defer { if current == generation { busy = false } }
@@ -88,6 +146,13 @@ final class AppState: ObservableObject {
         busy = true
         household.lock()
         if let owner { await downloads.stop(owner: owner) }
+        if api.isDemo {
+            UserDefaults.standard.set(false, forKey: "frame.demo")
+            api = FrameAPI(configuration: .saved)
+            try? api.restore()
+            phase = .welcome; busy = false
+            return
+        }
         var remoteError: String?
         struct Reply: Decodable { let ok: Bool }
         do { let _: Reply = try await api.request("api/logout", method: "POST", body: [:]) }
@@ -116,7 +181,7 @@ final class AppState: ObservableObject {
             RootView().environmentObject(model)
                 .environmentObject(model.household)
                 .preferredColorScheme(.dark)
-                .tint(.red)
+                .tint(Color(red: 0.49, green: 0.90, blue: 0.78))
                 .onAppear { AppDelegate.downloads = model.downloads }
         }
     }
@@ -144,7 +209,7 @@ final class AppState: ObservableObject {
         .task {
             guard !restored else { return }
             restored = true
-            if model.api.account != nil { await model.connect() }
+            await model.boot()
         }
         .alert("Frame", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
@@ -179,7 +244,9 @@ final class AppState: ObservableObject {
                             Label("Connect to Frame", systemImage: "lock.shield").frame(maxWidth: .infinity)
                         }.buttonStyle(.borderedProminent).disabled(model.busy)
                     }
-                    if model.busy { ProgressView("Connecting…") }
+                    Button("Explore the demo") { Task { await model.startDemo() } }
+                        .buttonStyle(.bordered).disabled(model.busy)
+                    if model.busy { ProgressView("Connecting.") }
                     if let user = model.api.account {
                         Button { model.offline() } label: { Label("Watch downloads as \(user.username)", systemImage: "arrow.down.circle") }
                         Text("Saved movies stay available without internet. Sessions are retained securely; Frame may ask you to sign in again after seven days.")
@@ -225,102 +292,6 @@ final class AppState: ObservableObject {
     }
 }
 
-@MainActor struct LibraryScreen: View {
-    @EnvironmentObject private var model: AppState
-    @State private var tab = 0
-    var body: some View {
-        TabView(selection: $tab) {
-            Group {
-                if model.phase == .online { CatalogueScreen() }
-                else {
-                    NavigationStack {
-                        ContentUnavailableView {
-                            Label("You’re offline", systemImage: "wifi.slash")
-                        } description: { Text("Your downloaded movies are ready in Downloads.") }
-                        actions: { Button("Connect") { Task { await model.connect() } }.disabled(model.busy) }
-                    }
-                }
-            }.tabItem { Label("Discover", systemImage: "sparkles.tv") }.tag(0)
-            DownloadsScreen(downloads: model.downloads).tabItem { Label("Downloads", systemImage: "arrow.down.circle") }.tag(1)
-            NavigationStack {
-                Form {
-                    Section("Account") {
-                        LabeledContent("Signed in as", value: model.api.account?.username ?? "")
-                        Button("Reconnect / renew authentication") { Task { await model.connect() } }.disabled(model.busy)
-                        Button("Use offline mode") { model.offline(); tab = 1 }
-                        Button("Sign out", role: .destructive) { Task { await model.signOut() } }.disabled(model.busy)
-                    }
-                    Section("Connection") {
-                        Text(model.api.configuration.origin.absoluteString).font(.footnote)
-                        Text(model.api.configuration.relay.absoluteString).font(.footnote)
-                    }
-                    Text("Signing out hides this account’s saved movies. Signing in to the same account restores access to them. iOS may remove downloaded media when storage is low.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }.navigationTitle("Settings")
-            }.tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
-        }
-        .onAppear { if model.phase == .offline { tab = 1 } }
-        .onChange(of: model.phase) { _, phase in if phase == .offline { tab = 1 } }
-    }
-}
-
-@MainActor struct CatalogueScreen: View {
-    @EnvironmentObject private var model: AppState
-    @State private var query = ""
-    @State private var movies: [Movie] = []
-    @State private var error: String?
-    @State private var loading = false
-    @State private var page = 1
-    @State private var hasMore = false
-    @State private var generation = 0
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 16)], spacing: 24) {
-                    ForEach(movies) { movie in
-                        NavigationLink { MovieScreen(movie: movie) } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Poster(movie: movie, api: model.api).aspectRatio(2.0 / 3.0, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 12))
-                                Text(movie.title).font(.headline).lineLimit(2).foregroundStyle(.primary)
-                                Text(movie.year).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.buttonStyle(.plain)
-                    }
-                }.padding()
-                if loading { ProgressView().padding() }
-                if let error {
-                    Text(error).foregroundStyle(.orange).padding()
-                    Button("Retry") { Task { await load(reset: true) } }
-                    Button("Reconnect") { Task { await model.connect() } }
-                } else if movies.isEmpty && !loading { ContentUnavailableView.search(text: query) }
-                if hasMore && !loading { Button("Load more") { Task { await load(reset: false) } }.padding() }
-            }
-            .navigationTitle("Discover")
-            .searchable(text: $query, prompt: "Search movies")
-            .task(id: query) {
-                do { try await Task.sleep(nanoseconds: 350_000_000); try Task.checkCancellation(); await load(reset: true) } catch { }
-            }
-            .refreshable { await load(reset: true) }
-        }
-    }
-    private func load(reset: Bool) async {
-        generation += 1; let current = generation
-        loading = true; error = nil
-        let next = reset ? 1 : page + 1
-        defer { if current == generation { loading = false } }
-        do {
-            let result = try await model.api.movies(query: query, page: next)
-            try Task.checkCancellation()
-            guard current == generation else { return }
-            let old = reset ? [] : movies
-            var seen = Set(old.map(\.id))
-            movies = old + result.results.filter { seen.insert($0.id).inserted }
-            page = next; hasMore = next < min(result.total_pages ?? next, 500)
-        } catch is CancellationError { }
-        catch { if current == generation { self.error = error.localizedDescription } }
-    }
-}
-
 @MainActor struct Poster: View {
     let movie: Movie
     let api: FrameAPI
@@ -334,48 +305,9 @@ final class AppState: ObservableObject {
         }
         .accessibilityLabel(movie.title)
         .task(id: movie.poster_path) {
+            image = nil
             guard let path = movie.poster_path else { return }
             if let bytes = try? await api.image(path) { image = UIImage(data: bytes) }
-        }
-    }
-}
-
-@MainActor struct MovieScreen: View {
-    let movie: Movie
-    @EnvironmentObject private var model: AppState
-    @State private var ticket: PlaybackTicket?
-    @State private var qualityMenu = false
-    @State private var busy = false
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Poster(movie: movie, api: model.api).frame(height: 320).clipShape(RoundedRectangle(cornerRadius: 16))
-                Text(movie.title).font(.largeTitle.bold())
-                HStack { Text(movie.year); if let rating = movie.vote_average { Label(String(format: "%.1f", rating), systemImage: "star.fill") } }.foregroundStyle(.secondary)
-                HStack {
-                    Button { model.player = PlayerRequest(movie: movie, download: nil) } label: { Label("Watch", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
-                    Button {
-                        busy = true
-                        Task {
-                            defer { busy = false }
-                            do { ticket = try await model.api.ticket(for: movie); qualityMenu = true }
-                            catch { model.error = error.localizedDescription }
-                        }
-                    } label: { Label("Download", systemImage: "arrow.down") }.buttonStyle(.bordered).disabled(busy)
-                    if busy { ProgressView() }
-                }
-                Text(movie.overview ?? "").font(.body).foregroundStyle(.secondary)
-                Text("Audio and subtitle choices depend on the source. Downloads include available HLS audio tracks and subtitles. Large movies may take several gigabytes.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }.padding().frame(maxWidth: 700).frame(maxWidth: .infinity)
-        }
-        .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("Download quality", isPresented: $qualityMenu, titleVisibility: .visible) {
-            Button("Auto") { model.downloads.begin(movie: movie, api: model.api, variantID: nil) }
-            ForEach(ticket?.sortedVariants ?? []) { variant in
-                Button(variant.label) { model.downloads.begin(movie: movie, api: model.api, variantID: variant.id) }
-            }
-            Button("Cancel", role: .cancel) { }
         }
     }
 }
@@ -387,8 +319,9 @@ final class AppState: ObservableObject {
     var body: some View {
         NavigationStack {
             List {
-                let items = model.owner.map(downloads.forOwner) ?? []
-                if items.isEmpty { ContentUnavailableView("No downloads yet", systemImage: "arrow.down.circle", description: Text("Find a movie in Discover and choose Download.")) }
+                let items = model.visibleDownloads
+                if !items.isEmpty { LabeledContent("Storage used", value: ByteCountFormatter.string(fromByteCount: items.reduce(0) { $0 + ($1.storedBytes ?? 0) }, countStyle: .file)) }
+                if items.isEmpty { ContentUnavailableView("No downloads yet", systemImage: "arrow.down.circle", description: Text("Choose a movie or episode on Home, then tap Download.")) }
                 ForEach(items) { item in
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment:.top) {
@@ -396,15 +329,18 @@ final class AppState: ObservableObject {
                                 Image(uiImage:image).resizable().scaledToFit().frame(width:64,height:96).clipShape(RoundedRectangle(cornerRadius:6))
                             }
                             VStack(alignment:.leading,spacing:6) {
-                                Text(item.movie.displayTitle).font(.headline)
+                                Text(item.movie.episodeTitle.map { item.movie.displayTitle + " ? " + $0 } ?? item.movie.displayTitle).font(.headline)
                                 Text(item.movie.overview ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(3)
                             }
                         }
-                        Text("\(item.movie.year) · \(item.quality)").font(.caption).foregroundStyle(.secondary)
+                        Text("\(item.movie.year) ? \(item.quality)").font(.caption).foregroundStyle(.secondary)
                         switch item.status {
                         case .ready:
-                            Button { model.player = PlayerRequest(movie: item.movie, download: item) } label: { Label("Watch offline", systemImage: "play.fill") }
-                        case .preparing: ProgressView("Preparing download…")
+                            if item.licenceExpired {
+                                Text("Offline licence expired").foregroundStyle(.orange)
+                                Button("Renew download") { retry(item) }.disabled(model.phase != .online)
+                            } else { Button { model.play(item.movie) } label: { Label("Watch offline", systemImage: "play.fill") }.accessibilityIdentifier("offline-" + item.movie.playbackKey) }
+                        case .preparing: ProgressView("Queued")
                         case .downloading, .paused:
                             ProgressView(value: item.progress)
                             HStack {
@@ -423,6 +359,9 @@ final class AppState: ObservableObject {
                                 }
                             }.disabled(model.phase != .online)
                         }
+                        if [.preparing, .downloading, .paused].contains(item.status) {
+                            Button("Cancel download", role: .destructive) { Task { await downloads.remove(item) } }
+                        }
                         if item.status == .ready, let warning = item.error { Text(warning).font(.caption).foregroundStyle(.orange) }
                     }.padding(.vertical, 8)
                     .swipeActions { Button("Delete", role: .destructive) { deleting = item } }
@@ -430,6 +369,7 @@ final class AppState: ObservableObject {
                 }
             }
             .navigationTitle("Downloads")
+            .toolbar { ProfileToolbar() }
             .confirmationDialog("Delete this downloaded movie?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 Button("Delete download", role: .destructive) { if let item = deleting { Task { await downloads.remove(item) } }; deleting = nil }
                 Button("Cancel", role: .cancel) { deleting = nil }
@@ -439,6 +379,11 @@ final class AppState: ObservableObject {
             } message: { Text(downloads.storageError ?? "") }
         }
     }
+    private func retry(_ item: SavedMovie) {
+        Task {
+            await downloads.remove(item)
+            downloads.begin(movie: item.movie, api: model.api, variantID: item.variantID)
+        }
+    }
 }
-
 #endif

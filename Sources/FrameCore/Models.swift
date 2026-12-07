@@ -16,11 +16,12 @@ public struct Movie: Codable, Identifiable, Hashable {
     public var episodeCount: Int?
     public var cast: [String] = []
     public var certification: String?
+    public var episodeTitle: String?
     public var year: String { String((release_date ?? "").prefix(4)) }
     public var key: String { "\(mediaType):\(id)" }
     public var playbackKey: String { "\(key):\(season):\(episode)" }
     public var source: String { mediaType == "movie" ? key : mediaType == "anime" ? "\(key):\(episode)" : playbackKey }
-    public var displayTitle: String { mediaType == "movie" ? title : "\(title) · S\(season) E\(episode)" }
+    public var displayTitle: String { mediaType == "movie" ? title : "\(title) ? S\(season) E\(episode)" }
     public var heroArtwork: Movie {var m=self;if let backdrop_path {m.poster_path=backdrop_path};return m}
     public init(id: Int, title: String, type: String = "movie", overview: String? = nil, poster: String? = nil) {
         self.id = id; self.title = title; mediaType = type; self.overview = overview; poster_path = poster
@@ -40,6 +41,7 @@ public struct Movie: Codable, Identifiable, Hashable {
         runtime = d["runtime"]?.int; episodeCount = d["episodeCount"]?.int ?? d["number_of_episodes"]?.int
         cast = d["cast"]?.array?.compactMap(\.string) ?? []
         certification = d["certification"]?.string
+        episodeTitle = d["episodeTitle"]?.string
     }
 }
 
@@ -73,6 +75,22 @@ public struct PlaybackTicket: Decodable {
     public let proxyUrl: URL
     public let variants: [Variant]
     public let subtitles: [Subtitle]
+    public struct DownloadPolicy: Decodable {
+        public let allowed: Bool
+        public var expiresAt: Double?
+        public var requiresPersistentKey: Bool?
+        public var permitsClearOffline: Bool {
+            allowed && requiresPersistentKey != true && (expiresAt.map { $0 > Date().timeIntervalSince1970 } ?? true)
+        }
+    }
+    public struct Interval: Codable {
+        public let start: Double
+        public let end: Double
+        public func contains(_ seconds: Double) -> Bool { start >= 0 && start <= seconds && seconds < end }
+    }
+    public let download: DownloadPolicy?
+    public let intro: Interval?
+    public let recap: Interval?
     public let expiresAt: Double
 
     public func validate(relay: URL, movieID: Int, now: Date = Date()) throws {

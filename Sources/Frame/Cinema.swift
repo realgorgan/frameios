@@ -1,6 +1,8 @@
 #if os(iOS)
 import SwiftUI
+#if SWIFT_PACKAGE
 import FrameCore
+#endif
 
 @MainActor struct CinemaTabs: View {
     @EnvironmentObject var model: AppState
@@ -9,10 +11,9 @@ import FrameCore
     var body: some View {
         TabView(selection:$tab) {
             CinemaHome().tabItem { Label("Home",systemImage:"house.fill") }.tag(0)
-            MediaBrowse(search:false).tabItem { Label("Browse",systemImage:"square.grid.2x2") }.tag(1)
-            MediaBrowse(search:true).tabItem { Label("Search",systemImage:"magnifyingglass") }.tag(2)
+            MediaBrowse(search:true).tabItem { Label("Search",systemImage:"magnifyingglass") }.tag(1)
+            MyListScreen().tabItem { Label("My List",systemImage:"bookmark.fill") }.tag(2)
             DownloadsScreen(downloads:model.downloads).tabItem { Label("Downloads",systemImage:"arrow.down.circle.fill") }.tag(3)
-            MyFrame().tabItem { Label("My Frame",systemImage:"person.crop.square") }.tag(4)
         }
         .onAppear { if model.phase == .offline { tab = 3 } }
         .onChange(of:model.phase) { _,phase in if phase == .offline { tab = 3 } }
@@ -30,7 +31,7 @@ import FrameCore
         NavigationStack {
             VStack(spacing:32) {
                 Text("FRAME").font(.system(size:30,weight:.black,design:.rounded)).foregroundStyle(.red).tracking(6)
-                Text("Who’s watching?").font(.largeTitle.bold())
+                Text("Who's watching?").font(.largeTitle.bold())
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:120))],spacing:24) {
                     ForEach(household.profiles) { profile in
                         Button {
@@ -66,10 +67,12 @@ import FrameCore
 @MainActor struct MediaCard: View {
     let movie: Movie
     @EnvironmentObject var model: AppState
+    @EnvironmentObject var household: Household
     var body: some View {
         NavigationLink { MediaDetail(movie:movie) } label: {
             VStack(alignment:.leading,spacing:7) {
                 Poster(movie:movie,api:model.api).aspectRatio(2.0/3.0,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:10))
+                if household.progress(movie) > 0 { ProgressView(value: household.progress(movie)).accessibilityLabel("Viewing progress") }
                 Text(movie.title).font(.caption.weight(.semibold)).lineLimit(2).foregroundStyle(.primary)
             }.frame(width:135)
         }.buttonStyle(.plain)
@@ -112,25 +115,27 @@ import FrameCore
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:30) {
-                    if let featured=allowed.first {
+                    if let featured=television.first ?? allowed.first {
                         ZStack(alignment:.bottom) {
                             Poster(movie:featured.heroArtwork,api:model.api,fills:true).frame(height:440).clipped()
                             LinearGradient(colors:[.clear,.black.opacity(0.7),.black],startPoint:.top,endPoint:.bottom)
                             VStack(spacing:14) {
-                                Text(featured.title).font(.largeTitle.bold()).multilineTextAlignment(.center)
-                                Text([featured.year,featured.genres.prefix(2).joined(separator:" · ")].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
+                                NavigationLink { MediaDetail(movie:featured) } label: { Text(featured.title).font(.system(.largeTitle, design:.serif).weight(.semibold)) }.buttonStyle(.plain).multilineTextAlignment(.center)
+                                Text([featured.year,featured.genres.prefix(2).joined(separator:" ? ")].filter{!$0.isEmpty}.joined(separator:" ? ")).font(.caption).foregroundStyle(.secondary)
                                 HStack {
-                                    Button {model.player=PlayerRequest(movie:featured,download:nil)} label:{Label("Play",systemImage:"play.fill").frame(minWidth:100)}.buttonStyle(.borderedProminent)
-                                    NavigationLink {MediaDetail(movie:featured)} label:{Label("Details",systemImage:"info.circle").frame(minWidth:100)}.buttonStyle(.bordered)
+                                    Button {model.play(household.resumeItem(featured))} label:{Label("Play",systemImage:"play.fill").frame(minWidth:100)}.buttonStyle(.borderedProminent)
+                                    Button {household.toggleList(featured)} label:{Label("My List",systemImage:household.active?.list.contains(where: { $0.key == featured.key }) == true ? "checkmark" : "plus").frame(minWidth:100)}.buttonStyle(.bordered)
                                 }
                             }.padding(24)
                         }
                     }
+                    ResumeRow(title:"Continue Watching", movies:continuing, editable:true)
+                    ResumeRow(title:"Up Next", movies:nextEpisodes, editable:false)
                     if model.phase == .offline {
-                        ContentUnavailableView("You’re offline",systemImage:"wifi.slash",description:Text("Saved titles are available in Downloads."))
+                        ContentUnavailableView("You're offline",systemImage:"wifi.slash",description:Text("Saved titles are available in Downloads."))
                         Button("Reconnect") {Task {await model.connect()}}.padding(.horizontal)
                     } else {
-                        MediaRow(title:"Continue Watching",movies:continuing)
+                        ForEach(genreRows, id: \.self) { genre in MediaRow(title: genre, movies: genreTitles.filter { $0.genres.contains(genre) }) }
                         MediaRow(title:"My List",movies:household.active?.list ?? [])
                         MediaRow(title:"Popular Movies",movies:allowed)
                         MediaRow(title:"Series to Get Into",movies:television.filter{!(household.active?.dislikes.contains($0.key) ?? false)})
@@ -142,9 +147,23 @@ import FrameCore
                 }.padding(.bottom,24)
             }.background(.black).scrollIndicators(.hidden)
                 .navigationTitle("Frame").navigationBarTitleDisplayMode(.inline)
-                .toolbar {ToolbarItem(placement:.topBarTrailing) {Button {household.activeID=nil} label:{Label(household.active?.name ?? "Profiles",systemImage:"person.crop.square")}}}
-                .task(id:household.activeID) {await load()}
+                .toolbar { ProfileToolbar() }
+                .task(id:"\(household.activeID ?? "")-\(model.phase)") {await load()}
                 .refreshable {await household.sync();await load()}
+        }
+    }
+    @State private var genreTitles: [Movie] = []
+    private var genreRows: [String] { Array(Set(genreTitles.flatMap(\.genres))).sorted() }
+    private var nextEpisodes: [Movie] {
+        var seen = Set<String>()
+        return (household.active?.history ?? []).compactMap { entry in
+            guard let data = entry.object, var show = data["item"].flatMap(Movie.cloud),
+                  show.mediaType != "movie", seen.insert(show.key).inserted else { return nil }
+            show.season = data["season"]?.int ?? 1
+            show.episode = (data["episode"]?.int ?? 1) + 1
+            guard show.episode <= (show.episodeCount ?? 0), household.historyEntry(show)?["completed"]?.bool != true else { return nil }
+            show.episodeTitle = nil
+            return show
         }
     }
     private func load() async {
@@ -154,6 +173,15 @@ import FrameCore
             let kids=household.active?.kids == true
             movies=try await model.api.catalogue(kind:"movie",kids:kids).results
             television=try await model.api.catalogue(kind:"tv",kids:kids).results
+            if model.api.isDemo { genreTitles = movies + television }
+            else {
+                var selections: [Movie] = []
+                for (name, number) in [("Drama",18),("Animation",16),("Comedy",35)] {
+                    let page = try await model.api.catalogue(kind:"movie", genre:number, kids:kids)
+                    selections += page.results.filter { !(household.active?.dislikes.contains($0.key) ?? false) }.map { var film = $0; film.genres = [name]; return film }
+                }
+                genreTitles = selections
+            }
             if !kids {anime=try await model.api.catalogue(kind:"anime").results}
             top=try await model.api.catalogue(kind:"movie",category:"top_rated",kids:kids).results
         } catch {self.error=error.localizedDescription}
@@ -173,13 +201,22 @@ import FrameCore
     @State private var generation=0
     @State private var error:String?
     @State private var genre=0
+    @State private var recents: [String] = []
+    private var recentKey: String { "search." + (model.owner ?? "") + "." + (household.activeID ?? "") }
+    private func remember() {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+        recents = Array(([term] + recents.filter { $0.caseInsensitiveCompare(term) != .orderedSame }).prefix(8))
+        UserDefaults.standard.set(recents, forKey: recentKey)
+    }
     private var identity:String {kind+":"+query+":"+String(genre)}
     var body: some View {
         NavigationStack {
             VStack(spacing:0) {
-                Picker("Content",selection:$kind) {Text("Movies").tag("movie");Text("TV").tag("tv");if household.active?.kids != true {Text("Anime").tag("anime")}}.pickerStyle(.segmented).padding()
-                if kind != "anime" {
-                    Picker("Genre",selection:$genre) {Text("All genres").tag(0);Text("Action").tag(kind == "movie" ? 28 : 10759);Text("Comedy").tag(35);Text("Drama").tag(18);Text("Animation").tag(16);Text("Documentary").tag(99)}.pickerStyle(.menu)
+                if query.isEmpty && !recents.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack { ForEach(recents,id:\.self) { term in Button(term) { query = term }.buttonStyle(.bordered) } }.padding(.horizontal)
+                    }.accessibilityLabel("Recent searches")
                 }
                 ScrollView {
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:140),spacing:14)],alignment:.center,spacing:20) {
@@ -193,7 +230,10 @@ import FrameCore
                     if titles.isEmpty && !loading && error == nil {ContentUnavailableView.search(text:query)}
                 }
             }.background(.black).navigationTitle(search ? "Search" : "Browse")
-                .searchable(text:$query,prompt:"Movies, shows and anime")
+                .searchable(text:$query,prompt:"Title, genre or cast")
+                .toolbar { ProfileToolbar() }
+                .onAppear { recents = UserDefaults.standard.stringArray(forKey: recentKey) ?? [] }
+                .onSubmit(of:.search) { remember() }
                 .task(id:identity) {do{try await Task.sleep(nanoseconds:350_000_000);try Task.checkCancellation();await load(reset:true)}catch{}}
         }
     }
@@ -203,7 +243,7 @@ import FrameCore
         defer {if generation == current {loading=false}}
         do {
             let next=reset ? 1 : page+1
-            let result=try await model.api.catalogue(kind:kind,query:query,page:next,genre:genre == 0 ? nil : genre,kids:household.active?.kids == true)
+            let result = query.isEmpty ? try await model.api.catalogue(kind:kind,page:next,kids:household.active?.kids == true) : try await model.api.searchTitles(query,page:next,kids:household.active?.kids == true)
             try Task.checkCancellation();guard generation == current else{return}
             let old=reset ? [] : titles;var keys=Set(old.map(\.key))
             titles=old+result.results.filter{keys.insert($0.key).inserted && !(household.active?.dislikes.contains($0.key) ?? false)}
@@ -231,12 +271,14 @@ import FrameCore
             VStack(alignment:.leading,spacing:20) {
                 Poster(movie:item,api:model.api).frame(height:350).clipShape(RoundedRectangle(cornerRadius:16))
                 Text(item.title).font(.largeTitle.bold())
-                Text([item.year,item.genres.joined(separator:" · "),item.runtime.map{"\($0) min"} ?? ""].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
+                Text([item.year,item.genres.joined(separator:" ? "),item.runtime.map{"\($0) min"} ?? ""].filter{!$0.isEmpty}.joined(separator:" ? ")).font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Button {model.player=PlayerRequest(movie:item,download:nil)} label:{Label("Play",systemImage:"play.fill")}.buttonStyle(.borderedProminent)
+                    Button {model.play(household.resumeItem(item))} label:{Label(household.progress(household.resumeItem(item)) > 0 ? "Resume" : "Play",systemImage:"play.fill")}.buttonStyle(.borderedProminent)
                     Button {household.toggleList(item)} label:{Label(household.active?.list.contains(where:{$0.key == item.key}) == true ? "In My List" : "My List",systemImage:household.active?.list.contains(where:{$0.key == item.key}) == true ? "checkmark" : "plus")}.buttonStyle(.bordered)
                     Button {chooseDownload(item)} label:{Image(systemName:"arrow.down.circle")}.buttonStyle(.bordered)
                 }
+                if let rating = item.vote_average { Label(String(format:"%.1f / 10",rating), systemImage:"star.fill") }
+                if let certification = item.certification, !certification.isEmpty { Text(certification) }
                 Text(item.overview ?? "").foregroundStyle(.secondary)
                 if !item.cast.isEmpty {Text("Cast: "+item.cast.joined(separator:", ")).font(.footnote).foregroundStyle(.secondary)}
                 HStack {
@@ -253,8 +295,8 @@ import FrameCore
                     Button("Download season") {for episode in episodeMovies {model.downloads.begin(movie:episode,api:model.api,variantID:nil)}}.disabled(episodeMovies.isEmpty)
                     ForEach(episodeMovies,id:\.playbackKey) {episode in
                         HStack(alignment:.top) {
-                            Button {model.player=PlayerRequest(movie:episode,download:nil)} label:{VStack(alignment:.leading,spacing:6){Text("\(episode.episode). "+episode.title).font(.headline);Text(episode.overview ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(3)}}.buttonStyle(.plain)
-                            Spacer();Button {chooseDownload(episode)} label:{Image(systemName:"arrow.down.circle")}
+                            Button {model.play(episode)} label:{VStack(alignment:.leading,spacing:6){Text("\(episode.episode). "+(episode.episodeTitle ?? episode.title)).font(.headline);if household.progress(episode) > 0 { ProgressView(value:household.progress(episode)) };Text(episode.overview ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(3)}}.buttonStyle(.plain)
+                            Spacer();Button {chooseDownload(episode)} label:{Image(systemName:"arrow.down.circle").frame(minWidth:44,minHeight:44)}.accessibilityLabel("Download episode \(episode.episode)")
                         }.padding(.vertical,8)
                     }
                 }
@@ -264,9 +306,10 @@ import FrameCore
         }.background(.black).navigationBarTitleDisplayMode(.inline)
             .task {
                 do {
+                    season = household.resumeItem(movie).season
                     let result=try await model.api.detail(movie);detail=result.0;seasons=result.1.filter{($0.object?["season_number"]?.int ?? 0)>0};trailers=result.2
                     if item.mediaType == "tv" {episodes=try await model.api.episodes(series:item,season:season)}
-                    related=try await model.api.catalogue(kind:movie.mediaType,genre:movie.mediaType == "anime" ? nil : 18,kids:household.active?.kids == true).results.filter{$0.key != movie.key && !(household.active?.dislikes.contains($0.key) ?? false)}
+                    related = result.3.filter { !(household.active?.dislikes.contains($0.key) ?? false) && household.active?.kids != true }
                 } catch {self.error=error.localizedDescription}
             }
             .onChange(of:season){_,value in Task{do{episodes=try await model.api.episodes(series:item,season:value)}catch{self.error=error.localizedDescription}}}
@@ -277,9 +320,9 @@ import FrameCore
     }
     private var episodeMovies:[Movie] {
         if item.mediaType == "anime" {return (1...max(1,min(item.episodeCount ?? 1,2000))).map {number in var m=item;m.episode=number;return m}}
-        return episodes.compactMap {value in guard let d=value.object,let number=d["episode_number"]?.int else{return nil};var m=item;m.season=season;m.episode=number;m.episodeCount=episodes.count;m.overview=d["overview"]?.string;return m}
+        return episodes.compactMap {value in guard let d=value.object,let number=d["episode_number"]?.int else{return nil};var m=item;m.season=season;m.episode=number;m.episodeCount=episodes.count;m.episodeTitle=d["name"]?.string;m.overview=d["overview"]?.string;return m}
     }
-    private func chooseDownload(_ movie:Movie) {Task{do{ticket=try await model.api.ticket(for:movie);downloadTarget=movie}catch{model.error=error.localizedDescription}}}
+    private func chooseDownload(_ movie:Movie) {Task{do{let offer = try await model.api.ticket(for:movie);guard offer.download?.permitsClearOffline == true else { throw FrameError.server("The provider has not authorised an offline copy of this title.") };if offer.variants.isEmpty { model.downloads.begin(movie:movie,api:model.api,variantID:nil) } else { ticket=offer;downloadTarget=movie }}catch{model.error=error.localizedDescription}}}
 }
 
 @MainActor struct MyFrame:View {
@@ -310,7 +353,10 @@ import FrameCore
                 }
                 Section("Downloads") {Toggle("Download over Wi-Fi only",isOn:$wifi);Text("Available offline movies and episodes can be managed in Downloads.").font(.footnote)}
                 Section("Sync and connection") {
-                    if household.syncing {ProgressView("Syncing…")}
+                    if model.api.isDemo { Text("Demo history is saved on this iPhone.") }
+                    if !model.api.isDemo { NavigationLink("Server addresses") { ConfigurationScreen() } }
+                    if model.api.isDemo { Link("Blender open films ? CC BY 3.0", destination:URL(string:"https://creativecommons.org/licenses/by/3.0/")!) }
+                    if household.syncing {ProgressView("Syncing.")}
                     Text("\(household.pending) changes waiting to sync").font(.footnote)
                     Button("Sync now"){Task{await household.sync()}}.disabled(model.phase != .online || household.syncing)
                     if let error=household.error{Text(error).font(.caption).foregroundStyle(.orange)}
@@ -340,7 +386,7 @@ import FrameCore
             Form {
                 TextField("Name",text:$name)
                 Toggle("Kids profile",isOn:$kids)
-                SecureField("New PIN (4–8 digits)",text:$pin).keyboardType(.numberPad)
+                SecureField("New PIN (4-8 digits)",text:$pin).keyboardType(.numberPad)
                 if profile.pinHash != nil{Toggle("Remove PIN",isOn:$removePin)}
                 Text("Kids profiles browse titles with a family certification. Profile PINs are household convenience controls, not separate accounts.").font(.footnote).foregroundStyle(.secondary)
                 if let error{Text(error).foregroundStyle(.red)}
@@ -356,7 +402,7 @@ import FrameCore
         var result=profile;result.raw["name"] = .string(String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(24)));result.raw["kids"] = .bool(kids)
         if removePin{result.raw["pinHash"] = .null;result.raw["pinSalt"] = .null}
         if !pin.isEmpty {
-            guard pin.range(of:"^[0-9]{4,8}$",options:.regularExpression) != nil else{error="Use a PIN of 4–8 digits.";return}
+            guard pin.range(of:"^[0-9]{4,8}$",options:.regularExpression) != nil else{error="Use a PIN of 4-8 digits.";return}
             let salt=UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
             do {let input=pin;let hash=try await Task.detached{try Credential.derivePIN(input,salt:salt)}.value;result.raw["pinHash"] = .string(hash);result.raw["pinSalt"] = .string(salt)}catch{self.error=error.localizedDescription;return}
         }

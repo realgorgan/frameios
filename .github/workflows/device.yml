@@ -1,0 +1,31 @@
+name: Frame iOS 27
+on:
+  push:
+    branches: [main, frame/ios27]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  device:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate toolchain and core
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version | grep '^27\.'
+          swift test
+      - name: Build Release for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -scheme Frame -project Frame.xcodeproj -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir -p export/Payload
+          cp -R build/Build/Products/Release-iphoneos/Frame.app export/Payload/
+          (cd export && /usr/bin/zip -qry Frame-unsigned.ipa Payload)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Frame-iOS27-iphone
+          path: export/Frame-unsigned.ipa
+      - name: Test iPhone simulator
+        run: bash scripts/test-iphone.sh

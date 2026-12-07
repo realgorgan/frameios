@@ -1,7 +1,9 @@
 #if os(iOS)
 import SwiftUI
 import WebKit
+#if SWIFT_PACKAGE
 import FrameCore
+#endif
 
 struct AccessChallenge: Identifiable {
     let id = UUID()

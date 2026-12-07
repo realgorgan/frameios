@@ -1,0 +1,62 @@
+import XCTest
+
+final class OfflineJourney: XCTestCase {
+    @MainActor func testTwoEpisodesSurviveOfflineRelaunchAndResume() throws {
+        let app = XCUIApplication()
+        app.launch()
+        if app.buttons["Explore the demo"].waitForExistence(timeout: 5) { app.buttons["Explore the demo"].tap() }
+        let home = app.tabBars.buttons["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 10))
+        home.tap()
+        let series = app.buttons.matching(NSPredicate(format: "label == %@", "Open Film Sessions")).first
+        XCTAssertTrue(series.waitForExistence(timeout: 15))
+        series.tap()
+        let season = app.buttons["Download season"]
+        for _ in 0..<5 where !season.isHittable { app.swipeUp() }
+        XCTAssertTrue(season.isHittable)
+        season.tap()
+        app.tabBars.buttons["Downloads"].tap()
+        let first = app.buttons["offline-tv:91001:1:1"]
+        let second = app.buttons["offline-tv:91001:1:2"]
+        XCTAssertTrue(first.waitForExistence(timeout: 150))
+        XCTAssertTrue(second.waitForExistence(timeout: 150))
+        app.terminate()
+        app.launchEnvironment["FRAME_DEMO_NETWORK"] = "offline"
+        app.launch()
+        app.tabBars.buttons["Downloads"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        XCTAssertTrue(second.exists)
+        first.tap()
+        let slider = app.sliders["scrubber"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 12))
+        let pause = app.buttons["Pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 15))
+        pause.tap()
+        slider.adjust(toNormalizedSliderPosition: 0.5)
+        let elapsed = app.staticTexts["elapsed"]
+        let progressed = NSPredicate { _,_ in self.seconds(elapsed.label) > 10 }
+        expectation(for: progressed, evaluatedWith: nil)
+        waitForExpectations(timeout: 12)
+        let saved = seconds(elapsed.label)
+        app.buttons["Close player"].tap()
+        first.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 15))
+        XCTAssertEqual(seconds(elapsed.label), saved, accuracy: 3)
+        app.buttons["Close player"].tap()
+        app.terminate()
+        app.launchEnvironment["FRAME_DEMO_NETWORK"] = "online"
+        app.launch()
+        home.tap()
+        let resume = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Resume Open Film Sessions")).first
+        XCTAssertTrue(resume.waitForExistence(timeout: 15))
+        resume.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 15))
+        XCTAssertEqual(seconds(elapsed.label), saved, accuracy: 5)
+        app.buttons["Close player"].tap()
+        app.tabBars.buttons["Downloads"].tap()
+        XCTAssertTrue(second.exists)
+    }
+    private func seconds(_ label: String) -> Double {
+        label.split(separator: ":").reduce(0.0) { $0 * 60 + (Double($1) ?? 0) }
+    }
+}

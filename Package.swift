@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Frame",
-    platforms: [.iOS(.v17)],
+    platforms: [.iOS("27.0")],
     products: [.library(name: "Frame", targets: ["Frame"])],
     targets: [
         .target(name: "FrameCore"),

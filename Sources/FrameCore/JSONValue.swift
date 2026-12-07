@@ -47,7 +47,7 @@ public extension Movie {
                  "backdrop": .string(backdrop_path ?? ""), "year": .string(year), "rating": .number(vote_average ?? 0),
                  "genres": .array(genres.map(JSONValue.string)), "cast": .array(cast.map(JSONValue.string)), "certification": .string(certification ?? ""),
                  "runtime": runtime.map { .number(Double($0)) } ?? .null,
-                 "episodeCount": episodeCount.map { .number(Double($0)) } ?? .null])
+                 "episodeTitle": episodeTitle.map(JSONValue.string) ?? .null, "episodeCount": episodeCount.map { .number(Double($0)) } ?? .null])
     }
     static func cloud(_ value: JSONValue) -> Movie? {
         guard let data = try? JSONEncoder().encode(value) else { return nil }

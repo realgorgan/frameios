@@ -2,7 +2,9 @@
 import Foundation
 import Security
 import CryptoKit
+#if SWIFT_PACKAGE
 import FrameCore
+#endif
 
 enum SecureStore {
     static func read(_ key: String) throws -> Data? {
@@ -75,6 +77,7 @@ struct ServerConfiguration: Equatable {
         }
         self.origin = try parse(origin); self.relay = try parse(relay)
     }
+    static let demo = try! ServerConfiguration(origin: "https://demo.frame.invalid", relay: "https://media.frame.invalid")
     static var saved: ServerConfiguration {
         (try? ServerConfiguration(origin: UserDefaults.standard.string(forKey: "frameOrigin") ?? "https://frame.jordanlindsay.com.au",
                                   relay: UserDefaults.standard.string(forKey: "relayOrigin") ?? "https://relay.frame.jordanlindsay.com.au"))
@@ -105,6 +108,10 @@ final class FrameAPI {
         config.timeoutIntervalForResource = 90
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: config, delegate: redirectDelegate, delegateQueue: nil)
+    }
+    var isDemo: Bool { configuration == .demo }
+    func createDemoAccount() throws {
+        account = try JSONDecoder().decode(Account.self, from: Data(#"{"id":"demo","username":"Guest"}"#.utf8))
     }
     func restore() throws {
         if let data = try SecureStore.read(configuration.key + ".cookies") {
@@ -223,6 +230,7 @@ final class FrameAPI {
         return try JSONDecoder().decode(T.self, from: data)
     }
     func ticket(for movie: Movie) async throws -> PlaybackTicket {
+        if isDemo { return try DemoCatalogue.ticket(movie) }
         let ticket: PlaybackTicket = try await request("api/playback-ticket", method: "POST", body: ["id": movie.id, "type": movie.mediaType, "season": movie.season, "episode": movie.episode])
         try ticket.validate(relay: configuration.relay, expectedSource: movie.source)
         return ticket
@@ -240,6 +248,7 @@ final class FrameAPI {
         return data
     }
     func image(_ path: String) async throws -> Data {
+        if isDemo, path.hasPrefix("frame-art:"), let bytes = DemoCatalogue.artwork(path) { return bytes }
         let imagePath: String
         if let source = URL(string: path), let host = source.host, source.scheme == "https", ["s3.anilist.co", "s4.anilist.co"].contains(host) {
             imagePath = "media/image/" + (host == "s3.anilist.co" ? "anilist3" : "anilist4") + source.path
