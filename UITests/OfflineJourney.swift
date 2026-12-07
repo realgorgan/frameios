@@ -2,14 +2,15 @@ import XCTest
 
 final class OfflineJourney: XCTestCase {
     @MainActor func testTwoEpisodesSurviveOfflineRelaunchAndResume() throws {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
         if app.buttons["Explore the demo"].waitForExistence(timeout: 5) { app.buttons["Explore the demo"].tap() }
         let home = app.tabBars.buttons["Home"]
         XCTAssertTrue(home.waitForExistence(timeout: 10))
         home.tap()
-        let series = app.buttons.matching(NSPredicate(format: "label == %@", "Open Film Sessions")).first
-        XCTAssertTrue(series.waitForExistence(timeout: 15))
+        let series = app.buttons.matching(NSPredicate(format: "label == %@", "Open Film Sessions")).firstMatch
+        XCTAssertTrue(series.waitForExistence(timeout: 15), app.debugDescription)
         series.tap()
         let season = app.buttons["Download season"]
         for _ in 0..<5 where !season.isHittable { app.swipeUp() }
@@ -18,8 +19,8 @@ final class OfflineJourney: XCTestCase {
         app.tabBars.buttons["Downloads"].tap()
         let first = app.buttons["offline-tv:91001:1:1"]
         let second = app.buttons["offline-tv:91001:1:2"]
-        XCTAssertTrue(first.waitForExistence(timeout: 150))
-        XCTAssertTrue(second.waitForExistence(timeout: 150))
+        XCTAssertTrue(first.waitForExistence(timeout: 90), app.debugDescription)
+        XCTAssertTrue(second.waitForExistence(timeout: 90), app.debugDescription)
         app.terminate()
         app.launchEnvironment["FRAME_DEMO_NETWORK"] = "offline"
         app.launch()
@@ -47,7 +48,7 @@ final class OfflineJourney: XCTestCase {
         app.launchEnvironment["FRAME_DEMO_NETWORK"] = "online"
         app.launch()
         home.tap()
-        let resume = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Resume Open Film Sessions")).first
+        let resume = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Resume Open Film Sessions")).firstMatch
         XCTAssertTrue(resume.waitForExistence(timeout: 15))
         resume.tap()
         XCTAssertTrue(pause.waitForExistence(timeout: 15))
