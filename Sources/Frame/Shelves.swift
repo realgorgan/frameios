@@ -5,14 +5,16 @@ import FrameCore
 #endif
 
 struct ProfileToolbar: ToolbarContent {
+    @EnvironmentObject private var household: Household
     @State private var showing = false
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Button { showing = true } label: {
-                Image(systemName: "person.crop.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44)
-            }.accessibilityLabel("Profile and settings")
+                Text(String((household.active?.name ?? "F").prefix(1)).uppercased()).font(.headline.bold()).foregroundStyle(.black)
+                    .frame(width:32,height:32).background(.mint,in:Circle()).frame(minWidth:44,minHeight:44)
+            }.buttonStyle(.plain).accessibilityLabel("Profile and settings")
             .sheet(isPresented: $showing) { MyFrame().presentationDragIndicator(.visible) }
-        }
+        }.sharedBackgroundVisibility(.hidden)
     }
 }
 
