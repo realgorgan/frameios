@@ -69,6 +69,13 @@ final class FrameCoreTests: XCTestCase {
         XCTAssertTrue(WebVTT.parse("WEBVTT\n\n00:59.000 --> 00:02.000\nBackwards").isEmpty)
         XCTAssertTrue(WebVTT.parse("WEBVTT\n\n00:61.000 --> 01:02.000\nOverflow").isEmpty)
     }
+    func testOfflinePermissionIsIndependentOfTheStreamTicket() throws {
+        XCTAssertNil(try ticket().download)
+        XCTAssertEqual(try ticket(["download": ["allowed": false]]).download?.permitsClearOffline, false)
+        XCTAssertEqual(try ticket(["download": ["allowed": true, "expiresAt": 1]]).download?.permitsClearOffline, false)
+        XCTAssertEqual(try ticket(["download": ["allowed": true, "requiresPersistentKey": true]]).download?.permitsClearOffline, false)
+        XCTAssertEqual(try ticket(["download": ["allowed": true]]).download?.permitsClearOffline, true)
+    }
     func testDecodesRealCatalogueShape() throws {
         let source = #"{"results":[{"id":42,"title":"Test Movie","overview":"Synopsis","poster_path":"/test.jpg","release_date":"2026-11-27","vote_average":7.2}],"total_pages":4}"#
         let page = try JSONDecoder().decode(MoviePage.self, from: Data(source.utf8))

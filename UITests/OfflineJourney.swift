@@ -56,6 +56,16 @@ final class OfflineJourney: XCTestCase {
         app.buttons["Close player"].tap()
         app.tabBars.buttons["Downloads"].tap()
         XCTAssertTrue(second.exists)
+        app.terminate()
+        app.launchEnvironment["FRAME_DEMO_NETWORK"] = "offline"
+        app.launch()
+        app.tabBars.buttons["Downloads"].tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 15))
+        second.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 15))
+        let playingSecond = NSPredicate { _,_ in self.seconds(elapsed.label) >= 1 }
+        expectation(for: playingSecond, evaluatedWith: nil)
+        waitForExpectations(timeout: 12)
     }
     private func seconds(_ label: String) -> Double {
         label.split(separator: ":").reduce(0.0) { $0 * 60 + (Double($1) ?? 0) }
