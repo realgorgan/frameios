@@ -36,7 +36,14 @@ final class OfflineJourney: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         let options = app.buttons["Playback options"]
         XCTAssertTrue(options.waitForExistence(timeout:8))
-        XCTAssertTrue(app.frame.contains(slider.frame))
+        let landscapeSettled = NSPredicate { _,_ in
+            let bounds=app.frame, close=app.buttons["Close player"].frame, timeline=slider.frame
+            return bounds.width > bounds.height && !close.isEmpty && bounds.contains(close) &&
+                bounds.contains(timeline) && timeline.width > bounds.width * 0.65 &&
+                close.midY < bounds.midY && timeline.midY > bounds.midY && options.isHittable
+        }
+        expectation(for:landscapeSettled,evaluatedWith:nil)
+        waitForExpectations(timeout:12)
         capture(app,"Frame-Player")
         options.tap()
         XCTAssertTrue(app.navigationBars["Playback options"].waitForExistence(timeout:8))
@@ -96,7 +103,7 @@ final class OfflineJourney: XCTestCase {
         XCTAssertTrue(app.switches["Play next episode automatically"].exists)
     }
     @MainActor private func capture(_ app:XCUIApplication,_ name:String) {
-        let attachment=XCTAttachment(screenshot:app.screenshot())
+        let attachment=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         attachment.name=name
         attachment.lifetime = .keepAlways
         add(attachment)
