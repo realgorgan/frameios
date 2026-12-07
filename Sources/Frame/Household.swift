@@ -45,6 +45,7 @@ struct Profile: Identifiable {
     var pending: Int { edits.count }
     private var cacheURL: URL { Downloads.directory.appendingPathComponent("profiles-" + namespace + ".json") }
     func attach(_ api: FrameAPI, online: Bool) async {
+        self.api = api
         networkAllowed = online
         guard let account = api.account else { return }
         let next = api.configuration.key + "-" + account.id
@@ -195,7 +196,7 @@ struct Profile: Identifiable {
                 guard namespace == accountNamespace else { return }
                 let ids = Set(batch.map(\.id)); edits.removeAll { ids.contains($0.id) }
                 root = apply(edits,to:base); persist(); error = nil
-                return
+                if edits.isEmpty { return }
             } catch is CancellationError { return }
             catch FrameError.conflict { continue }
             catch { self.error = "Changes saved on this device. Sync will retry when connected. \(error.localizedDescription)"; return }

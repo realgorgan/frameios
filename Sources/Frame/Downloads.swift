@@ -111,9 +111,11 @@ final class Downloads: NSObject, ObservableObject {
         let tasks = await allTasks()
         let active = Set(tasks.compactMap(\.taskDescription))
         activeJobs.formUnion(tasks.filter{$0.state == .running}.compactMap{ $0.taskDescription.flatMap(UUID.init(uuidString:)) })
+        var finished: [UUID] = []
         for i in items.indices {
             if [.preparing, .downloading, .paused].contains(items[i].status), !active.contains(items[i].id.uuidString), preparing[items[i].id] == nil {
-                items[i].status = .failed; items[i].error = "Download interrupted. Connect and retry."
+                if items[i].status == .downloading, let file = items[i].localURL, FileManager.default.fileExists(atPath:file.path) { finished.append(items[i].id) }
+                else { items[i].status = .failed; items[i].error = "Download interrupted. Connect and retry." }
             }
             if items[i].status == .ready, let url = items[i].localURL, !FileManager.default.fileExists(atPath: url.path) {
                 items[i].status = .failed; items[i].error = "iOS removed this download to free space. Download it again."
@@ -121,6 +123,7 @@ final class Downloads: NSObject, ObservableObject {
         }
         for task in tasks where !items.contains(where: { $0.id.uuidString == task.taskDescription }) { task.cancel() }
         save()
+        for id in finished { await verifyLocalAsset(id) }
     }
     func begin(movie: Movie, api: FrameAPI, variantID: String?) {
         guard let account = api.account, let profile = api.selectedProfileID else { return }
@@ -240,6 +243,25 @@ final class Downloads: NSObject, ObservableObject {
         }
     }
     private func identify(_ task: URLSessionTask) -> UUID? { task.taskDescription.flatMap(UUID.init(uuidString:)) }
+    private func verifyLocalAsset(_ id: UUID) async {
+        guard let item = items.first(where: { $0.id == id }), item.status != .failed else { return }
+        guard let url = item.localURL, FileManager.default.fileExists(atPath: url.path) else {
+            update(id) { $0.status = .failed; $0.error = "The media file is missing. Connect and retry." }
+            return
+        }
+        let asset = AVURLAsset(url: url)
+        let playable = (try? await asset.load(.isPlayable)) == true
+        let cached = url.pathExtension != "movpkg" || asset.assetCache?.isPlayableOffline == true
+        update(id) {
+            if playable && cached {
+                let sidecars = ($0.captions.map(\.filename) + [$0.artworkFilename].compactMap { $0 })
+                $0.storedBytes = sidecars.reduce(Self.bytes(at:url)) { $0 + Self.bytes(at:Self.directory.appendingPathComponent($1)) }
+                $0.status = .ready; $0.progress = 1
+            } else {
+                $0.status = .failed; $0.error = "This download could not be played offline. Connect and retry."
+            }
+        }
+    }
     private static func bytes(at url: URL) -> Int64 {
         let key: URLResourceKey = .fileSizeKey
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
@@ -307,21 +329,11 @@ extension Downloads: AVAssetDownloadDelegate, URLSessionDownloadDelegate {
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         Task { @MainActor in
             guard let id = self.identify(task) else { return }
-            self.update(id) { item in
-                if let error { item.status = .failed; item.error = "Download interrupted or authorization expired. Connect and retry. \(error.localizedDescription)" }
-                else if item.status != .failed, let url = item.localURL, FileManager.default.fileExists(atPath: url.path) {
-                    item.storedBytes = Self.bytes(at: url)
-                    item.status = .ready; item.progress = 1
-                } else if item.status != .failed { item.status = .failed; item.error = "The download did not produce a playable file. Retry while connected." }
-            }
             self.activeJobs.remove(id)
-            if let item = self.items.first(where: { $0.id == id }), item.status == .ready, let url = item.localURL {
-                let asset = AVURLAsset(url: url)
-                let playable = (try? await asset.load(.isPlayable)) == true
-                let cached = url.pathExtension != "movpkg" || asset.assetCache?.isPlayableOffline == true
-                if !playable || !cached {
-                    self.update(id) { $0.status = .failed; $0.error = "iOS could not verify this movie for offline playback. Connect and retry." }
-                }
+            if let error {
+                self.update(id) { $0.status = .failed; $0.error = "Download interrupted. Check your connection and free storage, then retry. \(error.localizedDescription)" }
+            } else {
+                await self.verifyLocalAsset(id)
             }
         }
     }

@@ -1,6 +1,12 @@
-# Frame iOS
+# Frame for iPhone
 
-Native SwiftUI household streaming client built with xtool. This is a compiled development test build, not a finished release. See FEATURE-STATUS.md for the honest implementation and release checklist.
+Open **Frame.xcodeproj** in Xcode 27, choose your signing team, select an iPhone running iOS 27, and press Run. Choose **Explore the demo** to stream and download without a Frame account. The **Frame iOS 27** workflow produces the unsigned iPhone IPA.
+
+[Build instructions, provider contract, sample credits, and offline device checklist](DEVICE-TEST.md)
+
+## Earlier xtool build
+
+The following notes and the separate BUILD-STATUS and FEATURE-STATUS files describe the earlier xtool prototype.
 
 ## Build
 

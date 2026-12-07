@@ -26,7 +26,7 @@ enum DemoCatalogue {
         let urls = ["https://media.w3.org/2010/05/sintel/trailer.mp4", "https://media.w3.org/2010/05/bunny/trailer.mp4"]
         let endpoint = isSeries ? urls[movie.episode - 1] : "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
         let json: [String: Any] = ["source": movie.source, "format": isSeries ? "mp4" : "hls",
-            "proxyUrl": endpoint, "variants": [], "subtitles": [], "expiresAt": Date().timeIntervalSince1970 + 86400,
+            "proxyUrl": endpoint, "variants": isSeries ? [] : [["id": "480", "label": "480p", "proxyUrl": "https://test-streams.mux.dev/x36xhzz/url_6/193039199_mp4_h264_aac_hq_7.m3u8"]], "subtitles": [], "expiresAt": Date().timeIntervalSince1970 + 86400,
             "download": ["allowed": true]]
         return try JSONDecoder().decode(PlaybackTicket.self, from: JSONSerialization.data(withJSONObject: json))
     }

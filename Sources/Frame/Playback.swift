@@ -118,11 +118,12 @@ final class Playback: ObservableObject {
             let s = try await asset.loadMediaSelectionGroup(for: .legible)
             guard current == generation, !Task.isCancelled else { return }
             audioGroup = a; subtitleGroup = s
-            audioOptions = a?.options ?? []; subtitleOptions = s?.options ?? []
+            audioOptions = a.map { asset.assetCache?.mediaSelectionOptions(in:$0) ?? $0.options } ?? []
+            subtitleOptions = s.map { asset.assetCache?.mediaSelectionOptions(in:$0) ?? $0.options } ?? []
             if let a {
                 let preferred = household?.active?.raw["playback"]?.object?["audio"]?.string ?? "en"
-                let option = a.options.first { $0.displayName == selectedAudio }
-                    ?? a.options.first {selectedAudio.isEmpty && $0.extendedLanguageTag?.hasPrefix(preferred) == true}
+                let option = audioOptions.first { $0.displayName == selectedAudio }
+                    ?? audioOptions.first {selectedAudio.isEmpty && $0.extendedLanguageTag?.hasPrefix(preferred) == true}
                     ?? item.currentMediaSelection.selectedMediaOption(in: a)
                 if let option { item.select(option, in: a); selectedAudio = option.displayName }
             }
