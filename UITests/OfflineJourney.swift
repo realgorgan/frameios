@@ -33,6 +33,15 @@ final class OfflineJourney: XCTestCase {
         let pause = app.buttons["Pause"]
         XCTAssertTrue(pause.waitForExistence(timeout: 15))
         pause.tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let options = app.buttons["Playback options"]
+        XCTAssertTrue(options.waitForExistence(timeout:8))
+        XCTAssertTrue(app.frame.contains(slider.frame))
+        capture(app,"Frame-Player")
+        options.tap()
+        XCTAssertTrue(app.navigationBars["Playback options"].waitForExistence(timeout:8))
+        app.buttons["Done"].tap()
+        XCUIDevice.shared.orientation = .portrait
         slider.adjust(toNormalizedSliderPosition: 0.5)
         let elapsed = app.staticTexts["elapsed"]
         let progressed = NSPredicate { _,_ in self.seconds(elapsed.label) > 10 }
@@ -79,10 +88,18 @@ final class OfflineJourney: XCTestCase {
         XCTAssertGreaterThanOrEqual(hero.frame.minX,app.frame.minX)
         XCTAssertLessThanOrEqual(hero.frame.maxX,app.frame.maxX)
         XCTAssertTrue(hero.label.contains("The Rings of Power"))
+        capture(app,"Frame-Home")
         app.buttons["Profile and settings"].tap()
         XCTAssertTrue(app.buttons["Playback & downloads"].waitForExistence(timeout:8))
+        capture(app,"Frame-Profile")
         app.buttons["Playback & downloads"].tap()
         XCTAssertTrue(app.switches["Play next episode automatically"].exists)
+    }
+    @MainActor private func capture(_ app:XCUIApplication,_ name:String) {
+        let attachment=XCTAttachment(screenshot:app.screenshot())
+        attachment.name=name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
     private func seconds(_ label: String) -> Double {
         label.split(separator: ":").reduce(0.0) { $0 * 60 + (Double($1) ?? 0) }

@@ -32,3 +32,34 @@ jobs:
           path: export/Frame-unsigned.ipa
       - name: Test iPhone simulator
         run: bash scripts/test-iphone.sh
+
+      - name: Export interface screenshots
+        if: always()
+        shell: bash
+        run: |
+          result=$(find build-sim/Logs/Test -name '*.xcresult' -print -quit)
+          if [[ -n "$result" ]]; then
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/frame-captures"
+            python3 - <<'PY'
+          import json, os, pathlib, shutil
+          source = pathlib.Path(os.environ["RUNNER_TEMP"]) / "frame-captures"
+          out = pathlib.Path("screens")
+          out.mkdir(exist_ok=True)
+          def collect(node):
+              if isinstance(node, list):
+                  for child in node: collect(child)
+              elif isinstance(node, dict):
+                  label = str(node.get("suggestedHumanReadableName", "") or node.get("name", ""))
+                  file = source / pathlib.Path(str(node.get("exportedFileName", ""))).name
+                  for name in ["Frame-Home", "Frame-Profile", "Frame-Player"]:
+                      if name in label and file.is_file(): shutil.copyfile(file, out / (name + ".png"))
+                  for child in node.values(): collect(child)
+          for manifest in source.glob("*.json"): collect(json.loads(manifest.read_text()))
+          PY
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Frame-interface
+          path: screens/*.png
+          if-no-files-found: ignore
