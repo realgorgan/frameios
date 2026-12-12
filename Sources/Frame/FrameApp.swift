@@ -328,7 +328,18 @@ final class AppState: ObservableObject {
         NavigationStack {
             List {
                 let items = model.visibleDownloads
-                if !items.isEmpty { LabeledContent("Storage used", value: ByteCountFormatter.string(fromByteCount: items.reduce(0) { $0 + ($1.storedBytes ?? 0) }, countStyle: .file)) }
+                if !items.isEmpty {
+                    let bytes = items.reduce(Int64.zero) { $0 + ($1.storedBytes ?? 0) }
+                    let ready = items.filter { $0.status == .ready && !$0.licenceExpired }.count
+                    HStack(spacing: 14) {
+                        Image(systemName: "internaldrive.fill").font(.title).foregroundStyle(.mint)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(ready) ready to watch").font(.headline)
+                            Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + " used")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 8).listRowBackground(Color.mint.opacity(0.1))
+                }
                 if items.isEmpty { ContentUnavailableView("No downloads yet", systemImage: "arrow.down.circle", description: Text("Choose a movie or episode on Home, then tap Download.")) }
                 ForEach(items) { item in
                     VStack(alignment: .leading, spacing: 10) {
@@ -347,7 +358,7 @@ final class AppState: ObservableObject {
                             if item.licenceExpired {
                                 Text("Offline licence expired").foregroundStyle(.orange)
                                 Button("Renew download") { retry(item) }.disabled(model.phase != .online)
-                            } else { Button { model.play(item.movie) } label: { Label("Watch offline", systemImage: "play.fill") }.accessibilityIdentifier("offline-" + item.movie.playbackKey) }
+                            } else { Button { model.play(item.movie) } label: { Label("Watch offline", systemImage: "play.fill") }.buttonStyle(.borderedProminent).foregroundStyle(.black).accessibilityIdentifier("offline-" + item.movie.playbackKey) }
                         case .preparing: ProgressView("Queued")
                         case .downloading, .paused:
                             ProgressView(value: item.progress)

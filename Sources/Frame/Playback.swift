@@ -326,14 +326,16 @@ struct AirPlayPicker: UIViewRepresentable {
                     }.padding(.horizontal,12).padding(.bottom,12)
                     .background(LinearGradient(colors:[.black.opacity(0.92),.black.opacity(0.7),.clear],startPoint:.top,endPoint:.bottom).ignoresSafeArea(edges:.top))
                     Spacer(minLength:0)
-                    HStack(spacing:22) {
+                    GlassEffectContainer(spacing: 16) {
+                    HStack(spacing: 24) {
                         icon("gobackward.10","Back 10 seconds") { playback.seek(playback.position - 10) }
                         Button { interaction += 1; playback.toggle() } label: {
                             Image(systemName:playback.playing ? "pause.fill" : "play.fill")
-                                .font(.title2.bold()).foregroundStyle(.black).frame(width:60,height:60).background(.mint,in:Circle())
+                                .font(.title2.bold()).foregroundStyle(.black).frame(width:68,height:68).background(.mint.gradient,in:Circle())
                         }.buttonStyle(.plain).accessibilityLabel(playback.playing ? "Pause" : "Play")
                         icon("goforward.10","Forward 10 seconds") { playback.seek(playback.position + 10) }
-                    }.font(.title3.bold()).shadow(radius:5)
+                    }.font(.title3.bold())
+                    }.shadow(color: .black.opacity(0.5), radius: 6)
                     Spacer(minLength:0)
                     VStack(alignment:.leading,spacing:0) {
                         skips
@@ -346,7 +348,7 @@ struct AirPlayPicker: UIViewRepresentable {
                             Text("−" + clock(playback.duration - (scrubbing ?? playback.position))).foregroundStyle(.secondary)
                             Spacer()
                             Button { optionsOpen = true } label: { Label("Options",systemImage:"slider.horizontal.3").frame(minHeight:44) }
-                                .accessibilityLabel("Playback options")
+                                .buttonStyle(.glass).accessibilityLabel("Playback options")
                         }.font(.subheadline.monospacedDigit())
                     }.padding(.horizontal,20).padding(.top,18)
                     .background(LinearGradient(colors:[.clear,.black.opacity(0.8),.black],startPoint:.top,endPoint:.bottom).ignoresSafeArea(edges:.bottom))
@@ -421,7 +423,7 @@ struct AirPlayPicker: UIViewRepresentable {
     }
     private func playNext() { if !advanced, let next { advanced=true; model.play(next) } }
     private func icon(_ symbol:String,_ name:String,action:@escaping ()->Void) -> some View {
-        Button { interaction += 1; action() } label: { Image(systemName:symbol).frame(minWidth:44,minHeight:44).background(.black.opacity(0.62),in:Circle()) }.accessibilityLabel(name)
+        Button { interaction += 1; action() } label: { Image(systemName:symbol).frame(minWidth:44,minHeight:44) }.buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel(name)
     }
     private func clock(_ seconds:Double) -> String {
         let value = Int(max(0, seconds.isFinite ? seconds : 0))

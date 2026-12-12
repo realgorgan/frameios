@@ -10,10 +10,12 @@ import FrameCore
     @State private var tab = 0
     var body: some View {
         TabView(selection:$tab) {
-            CinemaHome().tabItem { Label("Home",systemImage:"house.fill") }.tag(0)
-            MediaBrowse(search:true).tabItem { Label("Search",systemImage:"magnifyingglass") }.tag(1)
-            MyListScreen().tabItem { Label("My List",systemImage:"bookmark.fill") }.tag(2)
-            DownloadsScreen(downloads:model.downloads).tabItem { Label("Downloads",systemImage:"arrow.down.circle.fill") }.tag(3)
+            Tab("Home", systemImage: "house.fill", value: 0) { CinemaHome() }
+            Tab("Search", systemImage: "magnifyingglass", value: 1) { MediaBrowse(search: true) }
+            Tab("My List", systemImage: "bookmark.fill", value: 2) { MyListScreen() }
+            Tab("Downloads", systemImage: "arrow.down.circle.fill", value: 3) {
+                DownloadsScreen(downloads: model.downloads)
+            }
         }
         .onAppear { if model.phase == .offline { tab = 3 } }
         .onChange(of:model.phase) { _,phase in if phase == .offline { tab = 3 } }
@@ -71,10 +73,18 @@ import FrameCore
     var body: some View {
         NavigationLink { MediaDetail(movie:movie) } label: {
             VStack(alignment:.leading,spacing:7) {
-                Poster(movie:movie,api:model.api).aspectRatio(2.0/3.0,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:10))
-                if household.progress(movie) > 0 { ProgressView(value: household.progress(movie)).accessibilityLabel("Viewing progress") }
-                Text(movie.title).font(.caption.weight(.semibold)).lineLimit(2).foregroundStyle(.primary)
-            }.frame(width:135)
+                Poster(movie: movie, api: model.api)
+                    .aspectRatio(2.0 / 3, contentMode: .fit)
+                    .overlay(alignment: .bottom) {
+                        let progress = household.progress(household.resumeItem(movie))
+                        if progress > 0 {
+                            ProgressView(value: progress).padding(8).background(.black.opacity(0.72))
+                                .accessibilityLabel("Viewing progress")
+                        }
+                    }
+                    .clipShape(.rect(cornerRadius: 14))
+                Text(movie.title).font(.subheadline.weight(.medium)).lineLimit(2)
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }.buttonStyle(.plain)
     }
 }
@@ -87,8 +97,10 @@ import FrameCore
             VStack(alignment:.leading,spacing:12) {
                 Text(title).font(.title3.bold()).padding(.horizontal,20)
                 ScrollView(.horizontal) {
-                    LazyHStack(alignment:.top,spacing:12) { ForEach(movies,id:\.key) { MediaCard(movie:$0) } }.padding(.horizontal,20)
-                }.scrollIndicators(.hidden)
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(movies, id: \.key) { MediaCard(movie: $0).frame(width: 132) }
+                    }.scrollTargetLayout().padding(.horizontal, 20)
+                }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
             }
         }
     }
@@ -116,7 +128,9 @@ import FrameCore
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:22) {
                     if let featured=television.first ?? allowed.first {
-                        VStack(alignment:.leading,spacing:12) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label(featured.mediaType == "movie" ? "MOVIE" : "SERIES", systemImage: "film.stack")
+                                .font(.caption.bold()).tracking(1.6).foregroundStyle(.mint)
                             NavigationLink { MediaDetail(movie:featured) } label: {
                                 Text(featured.title).font(.system(.largeTitle, design:.rounded).weight(.bold))
                                     .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
@@ -127,14 +141,13 @@ import FrameCore
                                 VStack(alignment:.leading) { featuredActions(featured) }
                             }
                         }
-                        .padding(18).frame(maxWidth:.infinity,alignment:.leading)
-                        .padding(.top,150)
+                        .padding(.top, 172)
+                         .padding(.horizontal, 20).padding(.bottom, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background {
                             Poster(movie:featured.heroArtwork,api:model.api,fills:true)
                                 .overlay(LinearGradient(stops:[.init(color:.clear,location:0),.init(color:.black.opacity(0.28),location:0.35),.init(color:.black.opacity(0.93),location:0.75),.init(color:.black,location:1)],startPoint:.top,endPoint:.bottom))
-                        }.clipShape(RoundedRectangle(cornerRadius:22))
-                        .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(.white.opacity(0.12)) }
-                        .padding(.horizontal,16)
+                        }.clipped()
                     }
                     ResumeRow(title:"Continue Watching", movies:continuing, editable:true)
                     ResumeRow(title:"Up Next", movies:nextEpisodes, editable:false)
@@ -153,8 +166,14 @@ import FrameCore
                     if let error {Text(error).foregroundStyle(.orange).padding(); Button("Retry") {Task {await load()}}}
                 }.padding(.bottom,24)
             }.background(.black).scrollIndicators(.hidden)
-                .navigationTitle("Frame").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ProfileToolbar() }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Label("Frame", systemImage: "viewfinder").labelStyle(.titleAndIcon)
+                            .font(.title2.bold()).foregroundStyle(.mint)
+                    }.sharedBackgroundVisibility(.hidden)
+                    ProfileToolbar()
+                }
                 .task(id:"\(household.activeID ?? "")-\(model.phase)") {await load()}
                 .refreshable {await household.sync();await load()}
         }
@@ -166,7 +185,7 @@ import FrameCore
         let saved = household.active?.list.contains(where: { $0.key == movie.key }) == true
         Button { household.toggleList(movie) } label: {
             Label(saved ? "In My List" : "My List",systemImage:saved ? "checkmark" : "plus").padding(.horizontal,15).frame(minHeight:44)
-        }.buttonStyle(.plain).background(.white.opacity(0.15),in:Capsule())
+        }.buttonStyle(.glass)
     }
     @State private var genreTitles: [Movie] = []
     private var genreRows: [String] { Array(Set(genreTitles.flatMap(\.genres))).sorted() }
@@ -237,7 +256,7 @@ import FrameCore
                 ScrollView {
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:140),spacing:14)],alignment:.center,spacing:20) {
                         ForEach(titles,id:\.key) {movie in
-                            NavigationLink {MediaDetail(movie:movie)} label:{VStack(alignment:.leading){Poster(movie:movie,api:model.api).aspectRatio(2.0/3.0,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:10));Text(movie.title).font(.caption.bold()).lineLimit(2).foregroundStyle(.primary)}}.buttonStyle(.plain)
+                            MediaCard(movie: movie)
                                 .simultaneousGesture(TapGesture().onEnded { remember() })
                                 .onAppear {if movie.key == titles.last?.key {Task {await load(reset:false)}}}
                         }
@@ -271,6 +290,7 @@ import FrameCore
 
 @MainActor struct MediaDetail: View {
     let movie:Movie
+    var selectedEpisode: Movie? = nil
     @EnvironmentObject var model:AppState
     @EnvironmentObject var household:Household
     @State private var detail:Movie?
@@ -284,16 +304,37 @@ import FrameCore
     @State private var related:[Movie]=[]
     @State private var error:String?
     private var item:Movie {detail ?? movie}
+    private var playbackItem: Movie { selectedEpisode ?? household.resumeItem(item) }
     var body:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:20) {
-                Poster(movie:item,api:model.api).frame(height:350).clipShape(RoundedRectangle(cornerRadius:16))
-                Text(item.title).font(.largeTitle.bold())
+                Poster(movie: item.heroArtwork, api: model.api, fills: true)
+                    .aspectRatio(16.0 / 9, contentMode: .fit)
+                    .clipShape(.rect(cornerRadius: 20))
+                Text(item.title).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
                 Text([item.year,item.genres.joined(separator:" · "),item.runtime.map{"\($0) min"} ?? ""].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Button {model.play(household.resumeItem(item))} label:{Label(household.progress(household.resumeItem(item)) > 0 ? "Resume" : "Play",systemImage:"play.fill")}.buttonStyle(.borderedProminent)
-                    Button {household.toggleList(item)} label:{Label(household.active?.list.contains(where:{$0.key == item.key}) == true ? "In My List" : "My List",systemImage:household.active?.list.contains(where:{$0.key == item.key}) == true ? "checkmark" : "plus")}.buttonStyle(.bordered)
-                    Button {chooseDownload(item)} label:{Image(systemName:"arrow.down.circle")}.buttonStyle(.bordered)
+                let target = playbackItem
+                let progress = household.progress(target)
+                if progress > 0 {
+                    ProgressView(value: progress).accessibilityLabel("Viewing progress")
+                }
+                Button { model.play(target) } label: {
+                    Label(playLabel(target, progress: progress), systemImage: "play.fill")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .buttonStyle(.plain).foregroundStyle(.black).background(.mint, in: Capsule())
+                .accessibilityIdentifier("detail-play")
+                GlassEffectContainer {
+                    HStack {
+                        let saved = household.active?.list.contains { $0.key == item.key } == true
+                        Button { household.toggleList(item) } label: {
+                            Label(saved ? "In My List" : "My List", systemImage: saved ? "checkmark" : "plus")
+                        }
+                        Spacer()
+                        Button { chooseDownload(target) } label: {
+                            Label("Download", systemImage: "arrow.down.circle")
+                        }
+                    }.buttonStyle(.glass).controlSize(.large)
                 }
                 if let rating = item.vote_average { Label(String(format:"%.1f / 10",rating), systemImage:"star.fill") }
                 if let certification = item.certification, !certification.isEmpty { Text(certification) }
@@ -324,7 +365,7 @@ import FrameCore
         }.background(.black).navigationBarTitleDisplayMode(.inline)
             .task {
                 do {
-                    season = household.resumeItem(movie).season
+                    season = playbackItem.season
                     let result=try await model.api.detail(movie);detail=result.0;seasons=result.1.filter{($0.object?["season_number"]?.int ?? 0)>0};trailers=result.2
                     
                     related = result.3.filter { !(household.active?.dislikes.contains($0.key) ?? false) && household.active?.kids != true }
@@ -350,8 +391,14 @@ import FrameCore
         if item.mediaType == "anime" {return (1...max(1,min(item.episodeCount ?? 1,2000))).map {number in var m=item;m.episode=number;return m}}
         return episodes.compactMap {value in guard let d=value.object,let number=d["episode_number"]?.int else{return nil};var m=item;m.season=season;m.episode=number;m.episodeCount=episodes.count;m.episodeTitle=d["name"]?.string;m.overview=d["overview"]?.string;return m}
     }
+    private func playLabel(_ target: Movie, progress: Double) -> String {
+        let action = progress > 0 ? "Resume" : "Play"
+        return target.mediaType == "movie" ? action : "\(action) S\(target.season) E\(target.episode)"
+    }
+
     private func chooseDownload(_ movie:Movie) {Task{do{let offer = try await model.api.ticket(for:movie);guard offer.download?.permitsClearOffline == true else { throw FrameError.server("The provider has not authorised an offline copy of this title.") };if offer.variants.isEmpty { model.downloads.begin(movie:movie,api:model.api,variantID:nil) } else { ticket=offer;downloadTarget=movie;choosingQuality=true }}catch{model.error=error.localizedDescription}}}
 }
+
 
 @MainActor struct MyFrame:View {
     @EnvironmentObject var model:AppState
@@ -365,7 +412,9 @@ import FrameCore
             List {
                 Section {
                     HStack(spacing:14) {
-                        Image(systemName:"person.crop.circle.fill").font(.largeTitle).foregroundStyle(.mint)
+                        Text(String((household.active?.name ?? "F").prefix(1)).uppercased())
+                            .font(.title.bold()).foregroundStyle(.black)
+                            .frame(width: 56, height: 56).background(.mint.gradient, in: Circle())
                         VStack(alignment:.leading) {
                             Text(household.active?.name ?? "Profile").font(.title2.bold())
                             if let name=model.api.account?.username, name.caseInsensitiveCompare(household.active?.name ?? "") != .orderedSame {

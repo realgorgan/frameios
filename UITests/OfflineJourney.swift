@@ -64,9 +64,15 @@ final class OfflineJourney: XCTestCase {
         app.launchEnvironment["FRAME_DEMO_NETWORK"] = "online"
         app.launch()
         home.tap()
-        let resume = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Resume Open Film Sessions")).firstMatch
+        let resume = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "Details for Open Film Sessions")).firstMatch
         XCTAssertTrue(resume.waitForExistence(timeout: 15))
         resume.tap()
+        let play = app.buttons["detail-play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 10))
+        XCTAssertFalse(pause.exists)
+        XCTAssertTrue(play.label.contains("S1 E1"), play.label)
+        capture(app, "Frame-Details")
+        play.tap()
         XCTAssertTrue(pause.waitForExistence(timeout: 15))
         XCTAssertEqual(seconds(elapsed.label), saved, accuracy: 5)
         app.buttons["Close player"].tap()

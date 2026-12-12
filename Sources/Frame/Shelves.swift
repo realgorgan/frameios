@@ -45,7 +45,7 @@ struct ResumeRow: View {
     let editable: Bool
     @EnvironmentObject var model: AppState
     @EnvironmentObject var household: Household
-    @ScaledMetric private var width: CGFloat = 154
+    @ScaledMetric private var width: CGFloat = 200
     var body: some View {
         if !movies.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
@@ -54,17 +54,17 @@ struct ResumeRow: View {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(movies, id: \.playbackKey) { movie in
                             VStack(alignment:.leading) {
-                                Button { model.play(movie) } label: {
-                                    VStack(alignment: .leading) {
-                                        Poster(movie:movie.heroArtwork, api:model.api, fills:true)
-                                            .frame(width:width, height:width * 0.68).clipped().cornerRadius(10)
-                                            .overlay(alignment:.bottomLeading) { Image(systemName:"play.fill").padding(8).background(.black.opacity(0.82), in: Circle()).padding(6) }
-                                        if editable { ProgressView(value:household.progress(movie)).accessibilityLabel("Viewing progress") }
-                                        Text(movie.displayTitle).font(.subheadline.bold()).fixedSize(horizontal:false, vertical:true)
-                                    }
-                                }.buttonStyle(.plain).accessibilityLabel((editable ? "Resume " : "Play ") + movie.displayTitle)
-
-                            }.frame(width:width,alignment:.leading)
+                                if editable {
+                                    NavigationLink {
+                                        MediaDetail(movie: movie, selectedEpisode: movie)
+                                    } label: {
+                                        card(movie)
+                                    }.accessibilityLabel("Details for " + movie.displayTitle)
+                                } else {
+                                    Button { model.play(movie) } label: { card(movie) }
+                                        .accessibilityLabel("Play " + movie.displayTitle)
+                                }
+                            }.buttonStyle(.plain).frame(width: width, alignment: .leading)
                             .overlay(alignment:.topTrailing) {
                                 if editable {
                                     Menu {
@@ -77,6 +77,28 @@ struct ResumeRow: View {
                         }
                     }.padding(.horizontal,20)
                 }.scrollIndicators(.hidden)
+            }
+        }
+    }
+
+    private func card(_ movie: Movie) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Poster(movie: movie.heroArtwork, api: model.api, fills: true)
+                .frame(width: width, height: width * 9 / 16)
+                .overlay(alignment: .bottomLeading) {
+                    if editable {
+                        ProgressView(value: household.progress(movie))
+                            .padding(10).background(.black.opacity(0.68))
+                            .accessibilityLabel("Viewing progress")
+                    } else {
+                        Image(systemName: "play.fill").padding(10)
+                            .background(.black.opacity(0.78), in: Circle()).padding(8)
+                    }
+                }.clipShape(.rect(cornerRadius: 14))
+            Text(movie.title).font(.headline).lineLimit(2)
+            if movie.mediaType != "movie" {
+                Text("Season \(movie.season) · Episode \(movie.episode)")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
         }
     }
